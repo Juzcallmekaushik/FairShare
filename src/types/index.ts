@@ -1,5 +1,7 @@
 export type Direction = 'to_apu' | 'from_apu';
 
+export type RideProvider = 'grab' | 'bolt' | 'airasia' | 'maxim';
+
 export type VehicleType = 'grab_4' | 'grab_6';
 
 export type Gender = 'female' | 'male' | 'other' | 'prefer_not';
@@ -22,6 +24,8 @@ export interface StudentProfile {
   fullName: string;
   tpNumber: string;
   gender: Gender;
+  avatarUrl: string;
+  phoneNumber: string;
   paymentHandle: string;
   ridesCompleted: number;
   totalSavedRm: number;
@@ -51,10 +55,13 @@ export interface RideParticipant {
   fullName: string;
   tpNumber: string;
   gender: Gender;
+  avatarUrl: string;
+  phoneNumber: string;
   paymentHandle: string;
   isHost: boolean;
   isReady: boolean;
   hasPaid: boolean;
+  paymentReceiptUrl?: string;
   joinedAt: string;
 }
 
@@ -74,6 +81,7 @@ export interface RideLobby {
   hostId: string;
   stopId: string;
   direction: Direction;
+  rideProvider: RideProvider;
   vehicleType: VehicleType;
   maxSeats: 4 | 6;
   genderPreference: GenderPreference;
@@ -83,10 +91,12 @@ export interface RideLobby {
   estimatedFareRm: number;
   actualFareRm: number | null;
   tollRm: number;
+  fareScreenshotUrl?: string;
   grabPlate: string;
   grabCarModel: string;
   grabEtaMins: number | null;
   createdAt: string;
+  lastActivityAt?: string;
   participants: RideParticipant[];
 }
 
@@ -102,20 +112,50 @@ export interface StopReport {
 export interface CreateLobbyInput {
   stopId: string;
   direction: Direction;
+  rideProvider: RideProvider;
   vehicleType: VehicleType;
   genderPreference: GenderPreference;
   departureLabel: string;
   meetingPoint: string;
   estimatedFareRm: number;
+  fareScreenshotUrl: string;
 }
 
 export interface UpdateLobbyBookingInput {
   status?: LobbyStatus;
+  rideProvider?: RideProvider;
   actualFareRm?: number | null;
   tollRm?: number;
+  fareScreenshotUrl?: string;
   grabPlate?: string;
   grabCarModel?: string;
   grabEtaMins?: number | null;
+}
+
+export interface CustomSpotLocation {
+  name: string;
+  address?: string;
+  lat: number;
+  lng: number;
+}
+
+export interface StopFareStat {
+  stopId: string;
+  vehicleType: VehicleType;
+  rideCount: number;
+  avgFareRm: number;
+}
+
+export interface PublicOpenLobby {
+  shortCode: string;
+  stopId: string;
+  direction: Direction;
+  maxSeats: 4 | 6;
+  seatsFilled: number;
+  departureLabel: string;
+  meetingPoint: string;
+  riderInitials: string[];
+  createdAt: string;
 }
 
 export type ThemePreference = 'system' | 'light' | 'dark';

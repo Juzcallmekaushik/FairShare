@@ -1,5 +1,5 @@
 import { APU_CAMPUS, getStopById } from '../data/stops';
-import type { Direction, RideLobby } from '../types';
+import type { CustomSpotLocation, Direction, RideLobby } from '../types';
 
 export const APU_EMAIL_REGEX = /^[^@\s]+@(mail\.apu\.edu\.my|apu\.edu\.my)$/i;
 export const TP_NUMBER_REGEX = /^TP\d{6}$/i;
@@ -47,31 +47,94 @@ export function calculateFareBreakdown(lobby: RideLobby) {
   };
 }
 
-export function getRouteEndpoints(stopId: string, direction: Direction) {
-  const stop = getStopById(stopId);
-  if (stop.id === 'apu-main') {
-    return {
-      pickup: APU_CAMPUS.name,
-      pickupDetail: stop.campusPickupPoint,
-      dropoff: direction === 'to_apu' ? APU_CAMPUS.name : 'Nearby Bukit Jalil / TPM',
-      dropoffDetail:
-        direction === 'to_apu'
-          ? APU_CAMPUS.landmark
-          : 'Confirm exact drop-off stop in lobby chat',
-      pickupLat: APU_CAMPUS.lat,
-      pickupLng: APU_CAMPUS.lng,
-      dropoffLat: stop.lat,
-      dropoffLng: stop.lng,
-    };
+const CUSTOM_GEO_REGEX = /\s*\[geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]\s*$/;
+
+export function calcDistanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const straightKm = 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  // Multiply by typical KL urban road factor (~1.32x)
+  return Math.max(0.5, Number((straightKm * 1.32).toFixed(1)));
+}
+
+export function estimateCustomFareRange(distanceKm: number): { min: number; max: number } {
+  const min = Math.max(7, Math.round(5.5 + distanceKm * 1.55));
+  const max = Math.max(min + 3, Math.round(min + 3 + distanceKm * 0.35));
+  return { min, max };
+}
+
+export function encodeCustomMeetingPoint(
+  spot: CustomSpotLocation,
+  note?: string
+): string {
+  const cleanName = spot.name.trim() || 'Pinned Spot';
+  const cleanNote = note?.trim() ?? '';
+  const base =
+    cleanNote && cleanNote.toLowerCase() !== cleanName.toLowerCase()
+      ? `${cleanName} · ${cleanNote}`
+      : cleanName;
+  return `${base} [geo:${spot.lat.toFixed(5)},${spot.lng.toFixed(5)}]`;
+}
+
+export function parseMeetingPoint(raw: string): {
+  display: string;
+  spotName?: string;
+  note?: string;
+  lat?: number;
+  lng?: number;
+} {
+  const match = raw.match(CUSTOM_GEO_REGEX);
+  if (!match) {
+    return { display: raw.trim() };
   }
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  const textPart = raw.replace(CUSTOM_GEO_REGEX, '').trim();
+  const [spotPart, ...rest] = textPart.split(' · ');
+  const spotName = spotPart?.trim() || undefined;
+  const note = rest.join(' · ').trim() || undefined;
+  return {
+    display: textPart || 'Pinned Spot',
+    spotName,
+    note,
+    lat: Number.isFinite(lat) ? lat : undefined,
+    lng: Number.isFinite(lng) ? lng : undefined,
+  };
+}
+
+export function getRouteEndpoints(
+  stopId: string,
+  direction: Direction,
+  meetingPoint?: string
+) {
+  const stop = getStopById(stopId);
+  const parsed = meetingPoint ? parseMeetingPoint(meetingPoint) : null;
+  const useCustom = stop.id === 'other-nearby' && parsed?.spotName;
+  const spotName = useCustom ? parsed.spotName! : stop.name;
+  const spotDetail = useCustom
+    ? parsed.note || parsed.display
+    : stop.landmark;
+  const spotLat = useCustom && parsed.lat !== undefined ? parsed.lat : stop.lat;
+  const spotLng = useCustom && parsed.lng !== undefined ? parsed.lng : stop.lng;
+
   if (direction === 'to_apu') {
     return {
-      pickup: stop.name,
-      pickupDetail: stop.landmark,
+      pickup: spotName,
+      pickupDetail: spotDetail,
       dropoff: APU_CAMPUS.name,
       dropoffDetail: APU_CAMPUS.landmark,
-      pickupLat: stop.lat,
-      pickupLng: stop.lng,
+      pickupLat: spotLat,
+      pickupLng: spotLng,
       dropoffLat: APU_CAMPUS.lat,
       dropoffLng: APU_CAMPUS.lng,
     };
@@ -79,12 +142,12 @@ export function getRouteEndpoints(stopId: string, direction: Direction) {
   return {
     pickup: APU_CAMPUS.name,
     pickupDetail: stop.campusPickupPoint,
-    dropoff: stop.name,
-    dropoffDetail: stop.landmark,
+    dropoff: spotName,
+    dropoffDetail: spotDetail,
     pickupLat: APU_CAMPUS.lat,
     pickupLng: APU_CAMPUS.lng,
-    dropoffLat: stop.lat,
-    dropoffLng: stop.lng,
+    dropoffLat: spotLat,
+    dropoffLng: spotLng,
   };
 }
 
@@ -106,8 +169,12 @@ export function timeAgo(isoDate: string): string {
   return `${diffHr}h ago`;
 }
 
-export function buildGrabDeepLink(stopId: string, direction: Direction): string {
-  const route = getRouteEndpoints(stopId, direction);
+export function buildGrabDeepLink(
+  stopId: string,
+  direction: Direction,
+  meetingPoint?: string
+): string {
+  const route = getRouteEndpoints(stopId, direction, meetingPoint);
   // Grab passenger app deep link with pickup/dropoff coordinates
   const params = new URLSearchParams({
     screenType: 'BOOKING',
@@ -130,6 +197,152 @@ export function isPaymentQrImage(value: string | null | undefined): boolean {
   if (!value) return false;
   const trimmed = value.trim();
   return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
+}
+
+export function isProfilePhotoImage(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
+}
+
+export function isFareScreenshotImage(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
+}
+
+/** Accepts Malaysian mobile numbers like 012-345 6789, 01123456789, or +60123456789 */
+export function normalizeMalaysiaPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('60') && digits.length >= 11 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+export function isValidMalaysiaPhone(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const normalized = normalizeMalaysiaPhone(raw);
+  return /^01[0-9]{8,9}$/.test(normalized);
+}
+
+export function formatMalaysiaPhone(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const n = normalizeMalaysiaPhone(raw);
+  if (/^011\d{8}$/.test(n)) {
+    return `${n.slice(0, 3)}-${n.slice(3, 7)} ${n.slice(7)}`;
+  }
+  if (/^01\d{8}$/.test(n)) {
+    return `${n.slice(0, 3)}-${n.slice(3, 6)} ${n.slice(6)}`;
+  }
+  return raw.trim();
+}
+
+export function buildWhatsAppLink(raw: string, message?: string): string {
+  const n = normalizeMalaysiaPhone(raw);
+  const intl = n.startsWith('0') ? `60${n.slice(1)}` : n;
+  const base = `https://wa.me/${intl}`;
+  return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+}
+
+export function getOnboardingStatus(profile: {
+  avatarUrl?: string | null;
+  paymentHandle?: string | null;
+  phoneNumber?: string | null;
+}) {
+  const hasFacePhoto = isProfilePhotoImage(profile.avatarUrl);
+  const hasPaymentQr = isPaymentQrImage(profile.paymentHandle);
+  const hasPhone = isValidMalaysiaPhone(profile.phoneNumber);
+  const complete = hasFacePhoto && hasPaymentQr && hasPhone;
+
+  return {
+    hasFacePhoto,
+    hasPaymentQr,
+    hasPhone,
+    complete,
+  };
+}
+
+export function needsOnboarding(
+  profile:
+    | {
+        avatarUrl?: string | null;
+        paymentHandle?: string | null;
+        phoneNumber?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!profile) return false;
+  return !getOnboardingStatus(profile).complete;
+}
+
+/**
+ * Center-crops and compresses a face/passport photo to a clean 4:5 portrait
+ * (400x500 JPEG) so it stays crisp in rider avatars and lightweight (~35-70 KB).
+ */
+export function compressFacePhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please choose a valid photo (JPG, PNG, or WebP).'));
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      reject(new Error('Photo is too large (max 12 MB). Please take or select a smaller photo.'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected photo.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unable to load photo. Try a JPG or PNG image.'));
+      img.onload = () => {
+        if (img.width < 140 || img.height < 140) {
+          reject(new Error('Photo resolution is too low. Please upload a clearer face photo.'));
+          return;
+        }
+
+        const targetW = 400;
+        const targetH = 500; // 4:5 passport portrait ratio
+        const targetRatio = targetW / targetH;
+        const srcRatio = img.width / img.height;
+
+        let sx = 0;
+        let sy = 0;
+        let sw = img.width;
+        let sh = img.height;
+
+        if (srcRatio > targetRatio) {
+          // Wider than portrait: center-crop horizontally
+          sw = img.height * targetRatio;
+          sx = (img.width - sw) / 2;
+        } else {
+          // Taller than portrait: crop favoring upper-center so face stays framed
+          sh = img.width / targetRatio;
+          sy = Math.max(0, (img.height - sh) * 0.28);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Your browser could not process this photo.'));
+          return;
+        }
+
+        ctx.fillStyle = '#f3f6f4';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /**
@@ -178,4 +391,12 @@ export function compressQrImage(file: File, maxDimension = 720): Promise<string>
     };
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * Compresses a Grab fare screenshot so RM amounts remain sharp & legible
+ * while staying lightweight (~50-110 KB) for storage and fast lobby loading.
+ */
+export function compressFareScreenshot(file: File, maxDimension = 1080): Promise<string> {
+  return compressQrImage(file, maxDimension);
 }

@@ -91,12 +91,17 @@ export function AuthView({
     setLoading(true);
     try {
       if (mode === 'signup') {
+        if (gender !== 'male' && gender !== 'female') {
+          setError('Please select your gender to continue.');
+          setLoading(false);
+          return;
+        }
         const res = await dataService.signUpStudent({
           email,
           password,
           fullName,
           tpNumber,
-          gender: (gender || 'male') as Gender,
+          gender,
           paymentHandle: '',
         });
         if (res.needsEmailConfirmation) {
@@ -170,7 +175,7 @@ export function AuthView({
             </h1>
             <p className="text-[13.5px] leading-relaxed m-0 text-emerald-50/85">
               {mode === 'signin'
-                ? 'Sign in with your APU student email to join live Grab pools.'
+                ? 'Sign in with your APU student email to join live campus ride pools.'
                 : 'Verify your APU student ID once to ride & split fares.'}
             </p>
           </div>
@@ -397,7 +402,7 @@ export function AuthView({
                     className="text-xs leading-normal"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    Displayed to co-riders in your Grab lobby
+                    Displayed to co-riders in your ride lobby
                   </span>
                 </div>
 
@@ -489,7 +494,7 @@ export function AuthView({
                     className="text-xs leading-normal"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    Used to verify eligibility for Ladies-Only rides
+                    Locked after sign-up · decides eligibility for Ladies-Only rides
                   </span>
                 </div>
               </>

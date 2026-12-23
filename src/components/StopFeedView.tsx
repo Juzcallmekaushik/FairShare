@@ -1,17 +1,34 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeftRight,
+  ArrowRight,
   Bus,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
   KeyRound,
+  MapPin,
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
-import { BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
+import {
+  APSPACE_URL,
+  SCHEDULE_VERSION,
+  formatTime12h,
+  getLiveShuttleStatus,
+} from '../data/busSchedule';
+import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
+import {
+  calcDistanceKm,
+  estimateCustomFareRange,
+  parseMeetingPoint,
+} from '../lib/utils';
+import { LocationMapPicker } from './LocationMapPicker';
 import { RideCard } from './RideCard';
 import type {
+  CustomSpotLocation,
   Direction,
   RideLobby,
   StopPulseStatus,
@@ -25,6 +42,8 @@ interface StopFeedViewProps {
   reports: StopReport[];
   selectedStopId: string;
   direction: Direction;
+  customSpot: CustomSpotLocation | null;
+  onChangeCustomSpot: (spot: CustomSpotLocation) => void;
   onSelectStop: (stopId: string) => void;
   onChangeDirection: (dir: Direction) => void;
   onJoinLobby: (lobby: RideLobby) => void;
@@ -34,8 +53,10 @@ interface StopFeedViewProps {
   onReportPulse: (status: StopPulseStatus) => void;
   onRefresh: () => void;
   joiningId: string | null;
-  pulseJustSent: boolean;
+  pulseCooldownUntil: number | null;
 }
+
+const STOP_REPORT_TIMEOUT_MS = 10 * 60_000;
 
 export function StopFeedView({
   currentUser,
@@ -43,6 +64,8 @@ export function StopFeedView({
   reports,
   selectedStopId,
   direction,
+  customSpot,
+  onChangeCustomSpot,
   onSelectStop,
   onChangeDirection,
   onJoinLobby,
@@ -52,10 +75,28 @@ export function StopFeedView({
   onReportPulse,
   onRefresh,
   joiningId,
-  pulseJustSent,
+  pulseCooldownUntil,
 }: StopFeedViewProps) {
   const [filter, setFilter] = useState<'all' | 'open' | 'ladies'>('all');
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
   const selectedStop = getStopById(selectedStopId);
+
+  // Refresh live Malaysia-time shuttle countdown every 30s
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Collapse expanded timetable when switching stop or direction
+  useEffect(() => {
+    setShowSchedule(false);
+  }, [selectedStopId, direction]);
+
+  const shuttleStatus = useMemo(
+    () => getLiveShuttleStatus(selectedStopId, direction, new Date(clockTick)),
+    [selectedStopId, direction, clockTick]
+  );
 
   const activeLobbies = useMemo(
     () => lobbies.filter((l) => !['completed', 'cancelled'].includes(l.status)),
@@ -82,14 +123,31 @@ export function StopFeedView({
   }, [activeLobbies, direction]);
 
   const stopReports = useMemo(() => {
-    const cutoff = Date.now() - 45 * 60_000;
+    const cutoff = clockTick - STOP_REPORT_TIMEOUT_MS;
     return reports.filter(
       (r) =>
         r.stopId === selectedStopId &&
         r.direction === direction &&
         new Date(r.createdAt).getTime() >= cutoff
     );
-  }, [reports, selectedStopId, direction]);
+  }, [reports, selectedStopId, direction, clockTick]);
+
+  const uniqueReporterCount = useMemo(
+    () => new Set(stopReports.map((r) => r.userId)).size,
+    [stopReports]
+  );
+
+  // Active 10-minute cooldown for the current user at this stop + direction
+  const pulseCooldownRemainingMin = useMemo(() => {
+    const myLatestReportMs = stopReports
+      .filter((r) => r.userId === currentUser.id)
+      .reduce((max, r) => Math.max(max, new Date(r.createdAt).getTime()), 0);
+    const serverUntil = myLatestReportMs ? myLatestReportMs + STOP_REPORT_TIMEOUT_MS : 0;
+    const until = Math.max(pulseCooldownUntil ?? 0, serverUntil);
+    const remaining = until - clockTick;
+    if (remaining <= 0) return 0;
+    return Math.max(1, Math.ceil(remaining / 60_000));
+  }, [stopReports, currentUser.id, pulseCooldownUntil, clockTick]);
 
   const filteredLobbies = useMemo(() => {
     return activeLobbies.filter((l) => {
@@ -104,44 +162,65 @@ export function StopFeedView({
     });
   }, [activeLobbies, selectedStopId, direction, filter]);
 
-  const estSplitMin = (selectedStop.typicalFareMin / 4).toFixed(2);
-  const estSplitMax = (selectedStop.typicalFareMax / 4).toFixed(2);
+  const isOtherSpot = selectedStopId === 'other-nearby';
+  const activeDistanceKm =
+    isOtherSpot && customSpot
+      ? calcDistanceKm(customSpot.lat, customSpot.lng, APU_CAMPUS.lat, APU_CAMPUS.lng)
+      : selectedStop.distanceKm;
+  const activeFareRange =
+    isOtherSpot && customSpot
+      ? estimateCustomFareRange(activeDistanceKm)
+      : { min: selectedStop.typicalFareMin, max: selectedStop.typicalFareMax };
+  const estSplitMin = (activeFareRange.min / 4).toFixed(2);
+  const estSplitMax = (activeFareRange.max / 4).toFixed(2);
+  const activeStopTitle =
+    isOtherSpot && customSpot?.name.trim()
+      ? customSpot.name.trim()
+      : selectedStop.name;
+  const activeStopShort =
+    isOtherSpot && customSpot?.name.trim()
+      ? customSpot.name.trim()
+      : selectedStop.shortName;
 
   return (
     <div className="px-4 pt-3 pb-28 space-y-4">
-      {/* Return to active ride banner */}
+      {/* Live Activity-style Active Ride Pill */}
       {myActiveLobby && (
         <button
           type="button"
           onClick={() => onOpenLobby(myActiveLobby)}
-          className="w-full rounded-2xl p-3.5 flex items-center justify-between gap-3 text-left transition-transform active:scale-[0.98] cursor-pointer"
+          className="w-full rounded-[1.35rem] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
           style={{
-            background: 'linear-gradient(135deg, #059669, #047857)',
+            background: 'linear-gradient(135deg, #0d291e 0%, #071913 100%)',
             color: '#ffffff',
+            boxShadow: '0 12px 28px -12px rgba(6, 78, 59, 0.5)',
           }}
         >
           <div className="min-w-0">
-            <div className="text-[11px] font-bold uppercase tracking-wider opacity-85 flex items-center gap-1">
-              <Sparkles className="w-3 h-3" /> Your Active Ride · #{myActiveLobby.shortCode}
+            <div className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span>Active Ride · #{myActiveLobby.shortCode}</span>
             </div>
-            <div className="text-sm font-extrabold truncate mt-0.5">
+            <div className="text-[13.5px] font-bold truncate mt-1 text-white">
               {myActiveLobby.participants.length}/{myActiveLobby.maxSeats} riders ·{' '}
-              {getStopById(myActiveLobby.stopId).shortName}{' '}
+              {(myActiveLobby.stopId === 'other-nearby'
+                ? parseMeetingPoint(myActiveLobby.meetingPoint).spotName
+                : null) ?? getStopById(myActiveLobby.stopId).shortName}{' '}
               {myActiveLobby.direction === 'to_apu' ? '→ APU' : '← APU'}
             </div>
           </div>
-          <span className="text-xs font-extrabold px-3 py-1.5 rounded-xl bg-white/20 shrink-0">
+          <span className="inline-flex items-center gap-0.5 text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/25 shrink-0">
             Open
+            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </span>
         </button>
       )}
 
-      {/* Direction Switcher */}
+      {/* Recessed Modern Segmented Direction Control */}
       <div
-        className="grid grid-cols-2 p-1 rounded-2xl border"
+        className="grid grid-cols-2 gap-1 p-1 rounded-2xl"
         style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-elevated)',
         }}
         role="tablist"
         aria-label="Trip direction"
@@ -151,29 +230,56 @@ export function StopFeedView({
           role="tab"
           aria-selected={direction === 'to_apu'}
           onClick={() => onChangeDirection('to_apu')}
-          className="py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+          className="py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 fs-focus-ring"
           style={
             direction === 'to_apu'
-              ? { backgroundColor: 'var(--brand)', color: 'var(--brand-text)' }
-              : { color: 'var(--text-secondary)' }
+              ? {
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                  boxShadow:
+                    '0 1px 3px rgba(15, 31, 24, 0.08), 0 4px 10px -4px rgba(15, 31, 24, 0.1)',
+                }
+              : {
+                  backgroundColor: 'transparent',
+                  color: 'var(--text-muted)',
+                }
           }
         >
-          <span>Stop → APU Campus</span>
+          <span>Stop</span>
+          <ArrowRight
+            className="w-3.5 h-3.5 shrink-0"
+            style={{ color: direction === 'to_apu' ? 'var(--brand)' : 'currentColor' }}
+            aria-hidden="true"
+          />
+          <span>APU Campus</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={direction === 'from_apu'}
           onClick={() => onChangeDirection('from_apu')}
-          className="py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+          className="py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 fs-focus-ring"
           style={
             direction === 'from_apu'
-              ? { backgroundColor: 'var(--brand)', color: 'var(--brand-text)' }
-              : { color: 'var(--text-secondary)' }
+              ? {
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                  boxShadow:
+                    '0 1px 3px rgba(15, 31, 24, 0.08), 0 4px 10px -4px rgba(15, 31, 24, 0.1)',
+                }
+              : {
+                  backgroundColor: 'transparent',
+                  color: 'var(--text-muted)',
+                }
           }
         >
-          <ArrowLeftRight className="w-3.5 h-3.5" />
-          <span>APU Campus → Stop</span>
+          <span>APU Campus</span>
+          <ArrowRight
+            className="w-3.5 h-3.5 shrink-0"
+            style={{ color: direction === 'from_apu' ? 'var(--brand)' : 'currentColor' }}
+            aria-hidden="true"
+          />
+          <span>Stop</span>
         </button>
       </div>
 
@@ -181,18 +287,21 @@ export function StopFeedView({
       <div>
         <div className="flex items-center justify-between mb-2">
           <span
-            className="text-xs font-bold uppercase tracking-wider"
+            className="text-[11px] font-bold uppercase tracking-wider"
             style={{ color: 'var(--text-muted)' }}
           >
-            APU & Nearby Stops
+            Nearby Stops
           </span>
           <button
             type="button"
             onClick={onOpenJoinCode}
-            className="text-xs font-bold flex items-center gap-1 cursor-pointer"
-            style={{ color: 'var(--brand)' }}
+            className="text-xs font-bold inline-flex items-center gap-1 px-2.5 py-1 rounded-full cursor-pointer border-0 transition-colors fs-focus-ring"
+            style={{
+              backgroundColor: 'var(--brand-soft)',
+              color: 'var(--brand)',
+            }}
           >
-            <KeyRound className="w-3.5 h-3.5" />
+            <KeyRound className="w-3 h-3" aria-hidden="true" />
             Join by code
           </button>
         </div>
@@ -206,17 +315,18 @@ export function StopFeedView({
                 key={stop.id}
                 type="button"
                 onClick={() => onSelectStop(stop.id)}
-                className="shrink-0 px-3.5 py-2 rounded-2xl text-xs font-bold border flex items-center gap-2 transition-all cursor-pointer"
+                className="shrink-0 px-3.5 py-2 rounded-full text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer fs-focus-ring"
                 style={
                   active
                     ? {
                         backgroundColor: 'var(--text-primary)',
                         color: 'var(--bg-surface)',
                         borderColor: 'var(--text-primary)',
+                        boxShadow: '0 6px 16px -8px rgba(15, 31, 24, 0.45)',
                       }
                     : {
                         backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--text-primary)',
+                        color: 'var(--text-secondary)',
                         borderColor: 'var(--border-subtle)',
                       }
                 }
@@ -224,7 +334,7 @@ export function StopFeedView({
                 <span>{stop.shortName}</span>
                 {count > 0 && (
                   <span
-                    className="w-5 h-5 rounded-full text-[10px] font-extrabold font-mono-num flex items-center justify-center"
+                    className="min-w-4.5 h-4.5 px-1 rounded-full text-[10px] font-extrabold font-mono-num flex items-center justify-center"
                     style={{
                       backgroundColor: active ? 'var(--brand)' : 'var(--brand-soft)',
                       color: active ? '#fff' : 'var(--brand)',
@@ -239,153 +349,358 @@ export function StopFeedView({
         </div>
       </div>
 
-      {/* Selected Stop Hero + Live Bus Delay Pulse */}
-      <section
-        className="rounded-3xl p-4 border space-y-3"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
+      {/* Selected Stop Overview Card + Primary Start Action */}
+      <section className="fs-card rounded-[1.5rem] p-4 space-y-3.5">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-extrabold tracking-tight m-0">
-              {selectedStop.name}
+          <div className="min-w-0">
+            <h2 className="text-[17px] font-extrabold tracking-tight m-0 truncate">
+              {activeStopTitle}
             </h2>
             <p
-              className="text-xs mt-0.5 mb-0"
+              className="text-xs mt-1 mb-0 flex items-center gap-1 truncate"
               style={{ color: 'var(--text-secondary)' }}
             >
-              {direction === 'to_apu'
-                ? selectedStop.landmark
-                : `Pickup: ${selectedStop.campusPickupPoint}`}
+              <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+              <span className="truncate">
+                {isOtherSpot
+                  ? customSpot?.address ||
+                    (direction === 'to_apu'
+                      ? 'Search or tap the map to pin your pickup spot'
+                      : 'Search or tap the map to pin your drop-off spot')
+                  : direction === 'to_apu'
+                    ? `${selectedStop.landmark} · ${activeDistanceKm} km`
+                    : `${selectedStop.campusPickupPoint} · ${activeDistanceKm} km`}
+              </span>
             </p>
           </div>
-          <div
-            className="text-right px-2.5 py-1.5 rounded-2xl shrink-0"
-            style={{ backgroundColor: 'var(--brand-soft)' }}
-          >
+
+          <div className="text-right shrink-0">
             <div
-              className="text-xs font-extrabold font-mono-num"
+              className="text-sm font-extrabold font-mono-num tracking-tight"
               style={{ color: 'var(--brand)' }}
             >
               RM {estSplitMin}–{estSplitMax}
             </div>
             <div
-              className="text-[10px] font-bold"
-              style={{ color: 'var(--text-secondary)' }}
+              className="text-[10.5px] font-semibold mt-0.5"
+              style={{ color: 'var(--text-muted)' }}
             >
-              per pax (4-way)
+              est. / pax (4-way)
             </div>
           </div>
         </div>
 
-        {/* Bus Pulse Bar */}
-        <div
-          className="rounded-2xl p-3 flex flex-col gap-2.5"
+        {isOtherSpot ? (
+          <LocationMapPicker
+            value={customSpot}
+            direction={direction}
+            onChange={onChangeCustomSpot}
+          />
+        ) : (
+          <div
+            className="pt-3 border-t flex flex-col gap-3"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            {/* Crowd Shuttle Delay Alert Banner */}
+            {uniqueReporterCount > 0 && (
+              <div
+                className="rounded-xl px-3 py-2 flex items-center gap-2 text-xs font-bold"
+                style={{
+                  backgroundColor: 'var(--amber-soft)',
+                  color: 'var(--amber)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {uniqueReporterCount} student{uniqueReporterCount > 1 ? 's' : ''} reported shuttle delay
+                </span>
+              </div>
+            )}
+
+            {/* Live Shuttle Countdown + Times Toggle */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  className="inline-flex items-center gap-1.5 text-xs font-bold min-w-0"
+                  style={{
+                    color:
+                      shuttleStatus.status === 'upcoming' ||
+                      shuttleStatus.status === 'peak_loop'
+                        ? 'var(--text-primary)'
+                        : 'var(--text-secondary)',
+                  }}
+                >
+                  <Bus
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{
+                      color: shuttleStatus.hasShuttleRoute
+                        ? 'var(--brand)'
+                        : 'var(--text-muted)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {shuttleStatus.hasShuttleRoute
+                      ? shuttleStatus.headline
+                      : `No APU shuttle route · ${activeDistanceKm} km ride`}
+                  </span>
+                </div>
+
+                {shuttleStatus.hasShuttleRoute && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSchedule((prev) => !prev)}
+                    aria-expanded={showSchedule}
+                    className="shrink-0 py-1 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border-0 cursor-pointer fs-focus-ring"
+                    style={{
+                      backgroundColor: showSchedule ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                      color: showSchedule ? 'var(--brand)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <Clock className="w-3 h-3" aria-hidden="true" />
+                    <span>Times</span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform ${showSchedule ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+              </div>
+
+              {shuttleStatus.hasShuttleRoute && shuttleStatus.upcoming.length > 0 && (
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {shuttleStatus.upcoming.slice(0, 3).map((dep, idx) => (
+                    <span
+                      key={`${dep.time}-${idx}`}
+                      className="text-[11px] font-mono-num font-bold px-2.5 py-1 rounded-lg"
+                      style={
+                        idx === 0 && shuttleStatus.status === 'upcoming'
+                          ? {
+                              backgroundColor: 'var(--brand-soft)',
+                              color: 'var(--brand)',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-secondary)',
+                            }
+                      }
+                    >
+                      {formatTime12h(dep.time)}
+                      {dep.limitedSpace ? '**' : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Expandable Official APU Campus Connect Timetable */}
+            {showSchedule && shuttleStatus.schedule && (
+              <div
+                className="rounded-2xl p-3 border space-y-2.5"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 65%, var(--bg-surface))',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Mon–Fri ·{' '}
+                    {direction === 'to_apu'
+                      ? `${shuttleStatus.schedule.routeName} → APU`
+                      : `APU → ${shuttleStatus.schedule.routeName}`}
+                  </span>
+                  <a
+                    href={APSPACE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-bold no-underline"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    APSpace
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                </div>
+
+                {direction === 'to_apu' && shuttleStatus.schedule.peakLoopToApu && (
+                  <div
+                    className="text-[11px] font-semibold px-2.5 py-1.5 rounded-xl"
+                    style={{
+                      backgroundColor: 'var(--brand-soft)',
+                      color: 'var(--brand)',
+                    }}
+                  >
+                    Peak {shuttleStatus.schedule.peakLoopToApu.label}: continuous bus loop (departs once full)
+                  </div>
+                )}
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {shuttleStatus.allDepartures.map((dep, idx) => {
+                    const isNext = idx === shuttleStatus.nextIndex;
+                    const isPast =
+                      shuttleStatus.nextIndex !== -1 && idx < shuttleStatus.nextIndex;
+                    return (
+                      <div
+                        key={`${dep.time}-${idx}`}
+                        title={
+                          dep.note
+                            ? dep.note
+                            : dep.limitedSpace
+                              ? 'Limited space only'
+                              : undefined
+                        }
+                        className="px-1.5 py-1 rounded-lg text-center font-mono-num text-[10.5px] font-bold"
+                        style={
+                          isNext
+                            ? {
+                                backgroundColor: 'var(--brand)',
+                                color: 'var(--brand-text)',
+                              }
+                            : {
+                                backgroundColor: 'var(--bg-surface)',
+                                color: isPast ? 'var(--text-muted)' : 'var(--text-primary)',
+                                opacity: isPast ? 0.5 : 1,
+                              }
+                        }
+                      >
+                        {dep.time}
+                        {dep.limitedSpace ? '**' : dep.note ? '*' : ''}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-2 text-[10px] pt-1 border-t flex-wrap"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <span>
+                    {shuttleStatus.schedule.passNote} · {SCHEDULE_VERSION}
+                  </span>
+                  {shuttleStatus.allDepartures.some((d) => d.limitedSpace) && (
+                    <span>** Limited space</span>
+                  )}
+                  {shuttleStatus.allDepartures.some((d) => d.note) && (
+                    <span>* One South only</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Quick Crowd-Report Pills (10-minute cooldown per student per stop) */}
+            {shuttleStatus.hasShuttleRoute && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {pulseCooldownRemainingMin > 0 ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 py-1 px-2.5 rounded-full text-[11px] font-bold"
+                    style={{
+                      backgroundColor: 'var(--brand-soft)',
+                      color: 'var(--brand)',
+                    }}
+                  >
+                    <Clock className="w-3 h-3" aria-hidden="true" />
+                    Alert shared · retry in {pulseCooldownRemainingMin}m
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onReportPulse('packed')}
+                      className="py-1 px-2.5 rounded-full text-[11px] font-bold border-0 cursor-pointer transition-opacity fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      Report Packed Queue
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onReportPulse('no_bus')}
+                      className="py-1 px-2.5 rounded-full text-[11px] font-bold border-0 cursor-pointer transition-opacity fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      No bus 15m+
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Primary CTA cleanly docked inside Stop Card (zero overlap with Ride Cards) */}
+        <button
+          type="button"
+          onClick={onOpenCreate}
+          className="w-full py-3 px-4 rounded-2xl text-[13px] font-bold flex items-center justify-center gap-2 transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
           style={{
-            backgroundColor:
-              stopReports.length > 0 ? 'var(--amber-soft)' : 'var(--bg-elevated)',
+            background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+            color: '#ffffff',
+            boxShadow: '0 8px 20px -8px rgba(5, 150, 105, 0.55)',
           }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div
-              className="flex items-center gap-2 text-xs font-bold"
-              style={{
-                color: stopReports.length > 0 ? 'var(--amber)' : 'var(--text-secondary)',
-              }}
-            >
-              {stopReports.length > 0 ? (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              ) : (
-                <Bus className="w-4 h-4 shrink-0" />
-              )}
-              <span>
-                {stopReports.length > 0
-                  ? `${stopReports.length} student${stopReports.length > 1 ? 's' : ''} reported bus delay / packed stop`
-                  : `Avg shuttle wait ~${selectedStop.typicalBusWaitMins}m · Grab is ${selectedStop.distanceKm}km`}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={pulseJustSent}
-              onClick={() => onReportPulse('packed')}
-              className="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold border cursor-pointer transition-opacity disabled:opacity-60"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {pulseJustSent ? 'Alert Shared!' : 'Report Packed Queue'}
-            </button>
-            <button
-              type="button"
-              disabled={pulseJustSent}
-              onClick={() => onReportPulse('no_bus')}
-              className="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold border cursor-pointer transition-opacity disabled:opacity-60"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {pulseJustSent ? 'Thanks!' : 'No Bus 15m+'}
-            </button>
-          </div>
-        </div>
+          <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+          <span>Start Ride Share from {activeStopShort}</span>
+        </button>
       </section>
 
       {/* Filter & Refresh Row */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
               { id: 'all', label: 'All Rides' },
               { id: 'open', label: 'Open Seats' },
               { id: 'ladies', label: 'Ladies Only' },
             ] as const
-          ).map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              onClick={() => setFilter(chip.id)}
-              className="px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-              style={
-                filter === chip.id
-                  ? {
-                      backgroundColor:
-                        chip.id === 'ladies' ? 'var(--rose)' : 'var(--brand)',
-                      color: '#fff',
-                    }
-                  : {
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-secondary)',
-                      border: '1px solid var(--border-subtle)',
-                    }
-              }
-            >
-              {chip.id === 'ladies' && <ShieldCheck className="w-3 h-3" />}
-              {chip.label}
-            </button>
-          ))}
+          ).map((chip) => {
+            const active = filter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setFilter(chip.id)}
+                className="px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 fs-focus-ring"
+                style={
+                  active
+                    ? {
+                        backgroundColor:
+                          chip.id === 'ladies' ? 'var(--rose)' : 'var(--text-primary)',
+                        color: chip.id === 'ladies' ? '#ffffff' : 'var(--bg-surface)',
+                        border: '1px solid transparent',
+                      }
+                    : {
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-secondary)',
+                        border: '1px solid var(--border-subtle)',
+                      }
+                }
+              >
+                {chip.id === 'ladies' && <ShieldCheck className="w-3 h-3" aria-hidden="true" />}
+                {chip.label}
+              </button>
+            );
+          })}
         </div>
 
         <button
           type="button"
           onClick={onRefresh}
           aria-label="Refresh ride lobbies"
-          className="w-8 h-8 rounded-full flex items-center justify-center border cursor-pointer"
+          className="w-8 h-8 rounded-full flex items-center justify-center border cursor-pointer shrink-0 transition-transform active:scale-95 fs-focus-ring"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
             color: 'var(--text-secondary)',
           }}
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -404,61 +719,38 @@ export function StopFeedView({
           ))
         ) : (
           <div
-            className="rounded-3xl p-7 text-center border border-dashed space-y-3"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-            }}
+            className="fs-card rounded-[1.5rem] p-7 text-center space-y-3"
           >
             <div
-              className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
+              className="w-11 h-11 rounded-2xl mx-auto flex items-center justify-center"
               style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
             >
-              <Plus className="w-6 h-6" />
+              <Plus className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
               <h3 className="text-sm font-extrabold m-0">
-                No rides waiting at {selectedStop.shortName} yet
+                No rides waiting at {activeStopShort} yet
               </h3>
               <p
-                className="text-xs mt-1 mb-0"
+                className="text-xs mt-1 mb-0 leading-relaxed"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Start a 4-seater Grab lobby and show the QR code to 3 students beside you.
+                Start a Grab, Bolt, AirAsia Move, or Maxim lobby and share the code with students beside you.
               </p>
             </div>
             <button
               type="button"
               onClick={onOpenCreate}
-              className="px-5 py-2.5 rounded-2xl text-xs font-extrabold cursor-pointer"
+              className="px-5 py-2.5 rounded-full text-xs font-bold cursor-pointer border-0 fs-focus-ring"
               style={{
-                backgroundColor: 'var(--brand)',
-                color: 'var(--brand-text)',
+                backgroundColor: 'var(--brand-soft)',
+                color: 'var(--brand)',
               }}
             >
-              Start Ride at {selectedStop.shortName}
+              Start Ride at {activeStopShort}
             </button>
           </div>
         )}
-      </div>
-
-      {/* Floating Primary Action */}
-      <div className="fixed bottom-20 left-1/2 -translate-x-1/2 w-full max-w-[440px] px-4 pointer-events-none z-20">
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={onOpenCreate}
-            className="pointer-events-auto shadow-lg px-4 py-3 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition-transform active:scale-[0.96] cursor-pointer"
-            style={{
-              backgroundColor: 'var(--brand)',
-              color: 'var(--brand-text)',
-              boxShadow: '0 10px 28px rgba(5, 150, 105, 0.38)',
-            }}
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            Start Grab Share
-          </button>
-        </div>
       </div>
     </div>
   );

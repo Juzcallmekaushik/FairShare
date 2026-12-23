@@ -20,11 +20,14 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { APU_CAMPUS, BUKIT_JALIL_STOPS } from '../data/stops';
-import { formatRm } from '../lib/utils';
+import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
+import { dataService } from '../lib/dataService';
+import { formatRm, getRouteEndpoints, parseMeetingPoint } from '../lib/utils';
 import { BrandMark } from './BrandMark';
 import { ModalDialog } from './ModalDialog';
-import type { Direction, StudentProfile } from '../types';
+import type { Direction, PublicOpenLobby, StopFareStat, StudentProfile } from '../types';
+
+const HOMEPAGE_STOPS = BUKIT_JALIL_STOPS.filter((s) => s.id !== 'other-nearby');
 
 interface HomePageProps {
   user: StudentProfile | null;
@@ -162,7 +165,7 @@ const STEPS = [
   {
     num: '01',
     title: 'Pick your stop & check bus pulse',
-    desc: 'Choose from 9 preset stops — APU Main Entrance, Parkhill, Fortune Park, Endah, Pavilion BJ, Bukit Jalil LRT, Pinnacle Sri Petaling, COG, or another spot nearby — and see live bus delays.',
+    desc: 'Choose from 7 preset stops — Bukit Jalil LRT, Parkhill, Fortune Park, Endah, Pavilion BJ, Pinnacle Sri Petaling, COG — or pin any custom spot on the map.',
     Icon: Bus,
   },
   {
@@ -228,6 +231,35 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
   const [mobileQrUrl, setMobileQrUrl] = useState('');
   const [copiedMobileLink, setCopiedMobileLink] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [stopFareStats, setStopFareStats] = useState<StopFareStat[]>([]);
+  const [openLobbies, setOpenLobbies] = useState<PublicOpenLobby[]>([]);
+
+  // Realistic randomized initial fares (RM 0.50 increments within each stop's typical range)
+  // used when a stop has no logged rides yet, then progressively replaced by real ride averages.
+  const initialRandomFares = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const stop of HOMEPAGE_STOPS) {
+      const steps = Math.max(1, Math.round((stop.typicalFareMax - stop.typicalFareMin) * 2));
+      const randomStep = Math.floor(Math.random() * (steps + 1));
+      map[stop.id] = Number((stop.typicalFareMin + randomStep * 0.5).toFixed(2));
+    }
+    return map;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      dataService.fetchPublicStopFareStats().catch(() => [] as StopFareStat[]),
+      dataService.fetchPublicOpenLobbies().catch(() => [] as PublicOpenLobby[]),
+    ]).then(([stats, lobbies]) => {
+      if (cancelled) return;
+      setStopFareStats(stats);
+      setOpenLobbies(lobbies);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const drawerRef = useRef<HTMLDialogElement>(null);
   const drawerScrollerRef = useRef<HTMLDivElement>(null);
@@ -467,18 +499,78 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
   };
 
   const previewStop = useMemo(
-    () => BUKIT_JALIL_STOPS.find((s) => s.id === previewStopId) ?? BUKIT_JALIL_STOPS[0],
+    () => HOMEPAGE_STOPS.find((s) => s.id === previewStopId) ?? HOMEPAGE_STOPS[0],
     [previewStopId]
   );
 
-  // Typical mid-point fare (6-seater GrabPlus is ~1.35x standard 4-seater fare)
-  const baseSoloFare = (previewStop.typicalFareMin + previewStop.typicalFareMax) / 2;
-  const totalTripFare = riderCount === 6 ? Math.round(baseSoloFare * 1.35) : baseSoloFare;
+  // Start with a realistic randomized fare, then smoothly transition to the real average
+  // of logged FairShare rides as more rides are completed on this route.
+  const grab4Stat = stopFareStats.find(
+    (s) => s.stopId === previewStop.id && s.vehicleType === 'grab_4'
+  );
+  const grab6Stat = stopFareStats.find(
+    (s) => s.stopId === previewStop.id && s.vehicleType === 'grab_6'
+  );
+
+  const randomBaseline4 =
+    initialRandomFares[previewStop.id] ??
+    (previewStop.typicalFareMin + previewStop.typicalFareMax) / 2;
+
+  const blendFare = (baseline: number, stat?: StopFareStat): number => {
+    if (!stat || stat.rideCount <= 0 || stat.avgFareRm <= 0) return baseline;
+    // 1–2 rides: smoothly blend toward real data; 3+ rides: pure average of real app rides
+    if (stat.rideCount >= 3) return stat.avgFareRm;
+    return Number(
+      ((baseline + stat.avgFareRm * stat.rideCount) / (1 + stat.rideCount)).toFixed(2)
+    );
+  };
+
+  const baseSoloFare = blendFare(randomBaseline4, grab4Stat);
+  const totalTripFare =
+    riderCount === 6
+      ? blendFare(Number((baseSoloFare * 1.35).toFixed(2)), grab6Stat)
+      : baseSoloFare;
+  const activeRideSampleCount =
+    riderCount === 6
+      ? grab6Stat?.rideCount || grab4Stat?.rideCount || 0
+      : grab4Stat?.rideCount || 0;
+
   const perPersonFare = totalTripFare / riderCount;
   const savedPerRide = Math.max(0, baseSoloFare - perPersonFare);
   const savingsPct = Math.round((savedPerRide / baseSoloFare) * 100);
   // 4 rides/week across 4 weeks (~16 rides/month)
   const monthlySavings = savedPerRide * 4 * 4;
+
+  // Most recent unoccupied ride: prefer selected stop & direction, then selected stop,
+  // then the newest open unoccupied ride across FairShare.
+  const featuredOpenLobby = useMemo(() => {
+    const unoccupied = openLobbies.filter((l) => l.seatsFilled < l.maxSeats);
+    if (unoccupied.length === 0) return null;
+    return (
+      unoccupied.find(
+        (l) => l.stopId === previewStop.id && l.direction === previewDir
+      ) ??
+      unoccupied.find((l) => l.stopId === previewStop.id) ??
+      unoccupied[0]
+    );
+  }, [openLobbies, previewStop.id, previewDir]);
+
+  const featuredRoute = featuredOpenLobby
+    ? getRouteEndpoints(
+        featuredOpenLobby.stopId,
+        featuredOpenLobby.direction,
+        featuredOpenLobby.meetingPoint
+      )
+    : null;
+  const featuredMeetingDisplay = featuredOpenLobby
+    ? parseMeetingPoint(featuredOpenLobby.meetingPoint).display
+    : '';
+  const featuredStopMeta = featuredOpenLobby
+    ? getStopById(featuredOpenLobby.stopId)
+    : previewStop;
+  const featuredSeatsLeft = featuredOpenLobby
+    ? Math.max(1, featuredOpenLobby.maxSeats - featuredOpenLobby.seatsFilled)
+    : riderCount;
 
   return (
     <div
@@ -761,14 +853,14 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
 
               <h1 className="text-[1.9rem] sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] text-balance m-0">
                 Skip the 30-min shuttle queue.{' '}
-                <span style={{ color: 'var(--brand)' }}>Split a Grab 4 ways.</span>
+                <span style={{ color: 'var(--brand)' }}>Split any ride 4 ways.</span>
               </h1>
 
               <p
                 className="text-[15px] sm:text-lg leading-relaxed m-0 max-w-md"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Share a Grab to or from APU with verified students for{' '}
+                Pool Grab, Bolt, AirAsia Move &amp; Maxim rides to or from APU with verified students for{' '}
                 <strong
                   className="font-mono-num font-bold whitespace-nowrap"
                   style={{ color: 'var(--brand)' }}
@@ -874,7 +966,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
               >
                 {[
                   'TP Number Verified Only',
-                  `${BUKIT_JALIL_STOPS.length} APU & Nearby Stops`,
+                  `${HOMEPAGE_STOPS.length} Preset Stops + Map Pin`,
                   'Ladies-Only Option',
                   'DuitNow & TnG Split',
                 ].map((label) => (
@@ -994,7 +1086,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   role="group"
                   aria-label="Choose a pickup stop"
                 >
-                  {BUKIT_JALIL_STOPS.filter((s) => s.id !== 'apu-main').map((stop) => {
+                  {HOMEPAGE_STOPS.map((stop) => {
                     const active = stop.id === previewStop.id;
                     return (
                       <button
@@ -1028,7 +1120,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   <div className="flex items-center justify-between gap-2 text-xs font-bold">
                     <span style={{ color: 'var(--text-secondary)' }}>Split Grab across</span>
                     <span className="font-mono-num" style={{ color: 'var(--brand)' }}>
-                      {riderCount === 6 ? '6-Seater GrabPlus' : `${riderCount} of 4 Seats`}
+                      {riderCount === 6 ? '6-Seater' : `${riderCount} of 4 Seats`}
                     </span>
                   </div>
                   <div
@@ -1081,7 +1173,9 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                     </div>
                     <div className="text-[11px] sm:text-xs opacity-90 pt-0.5">
                       vs <span className="line-through font-mono-num">{formatRm(baseSoloFare)}</span>{' '}
-                      solo Grab
+                      {activeRideSampleCount >= 3
+                        ? `avg (${activeRideSampleCount} rides)`
+                        : 'solo Grab'}
                     </div>
                   </div>
 
@@ -1099,7 +1193,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   </div>
                 </div>
 
-                {/* Mini Sample Ride Lobby Card */}
+                {/* Most Recent Unoccupied Ride Card */}
                 <div
                   className="rounded-2xl p-3.5 sm:p-4 border flex flex-col gap-3 min-w-0"
                   style={{
@@ -1110,29 +1204,54 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                          style={{
-                            backgroundColor: 'var(--amber-soft)',
-                            color: 'var(--amber)',
-                          }}
-                        >
-                          Bus delayed · ~{previewStop.typicalBusWaitMins}m wait
-                        </span>
-                        <span
-                          className="text-[10px] font-mono-num font-bold"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          #BJ4K9A
-                        </span>
+                        {featuredOpenLobby ? (
+                          <>
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                              style={{
+                                backgroundColor: 'var(--brand-soft)',
+                                color: 'var(--brand)',
+                              }}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full animate-pulse"
+                                style={{ backgroundColor: 'var(--brand)' }}
+                                aria-hidden="true"
+                              />
+                              Live Open Ride
+                            </span>
+                            <span
+                              className="text-[10px] font-mono-num font-bold"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              #{featuredOpenLobby.shortCode}
+                            </span>
+                          </>
+                        ) : (
+                          <span
+                            className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                            style={{
+                              backgroundColor: 'var(--amber-soft)',
+                              color: 'var(--amber)',
+                            }}
+                          >
+                            Bus ~{featuredStopMeta.typicalBusWaitMins}m wait · No open ride yet
+                          </span>
+                        )}
                       </div>
                       <div
-                        key={`${previewStop.id}-${previewDir}`}
+                        key={
+                          featuredOpenLobby
+                            ? `live-${featuredOpenLobby.shortCode}`
+                            : `${previewStop.id}-${previewDir}`
+                        }
                         className="text-sm font-extrabold mt-1.5 truncate fs-preview-content-enter"
                       >
-                        {previewDir === 'to_apu'
-                          ? `${previewStop.name} → ${APU_CAMPUS.shortName}`
-                          : `${APU_CAMPUS.shortName} → ${previewStop.name}`}
+                        {featuredRoute
+                          ? `${featuredRoute.pickup} → ${featuredRoute.dropoff}`
+                          : previewDir === 'to_apu'
+                            ? `${previewStop.name} → ${APU_CAMPUS.shortName}`
+                            : `${APU_CAMPUS.shortName} → ${previewStop.name}`}
                       </div>
                       <div
                         className="text-xs flex items-center gap-1 mt-0.5 truncate"
@@ -1140,12 +1259,18 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                       >
                         <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span
-                          key={`pickup-${previewStop.id}-${previewDir}`}
+                          key={
+                            featuredOpenLobby
+                              ? `meet-${featuredOpenLobby.shortCode}`
+                              : `pickup-${previewStop.id}-${previewDir}`
+                          }
                           className="truncate fs-preview-content-enter"
                         >
-                          {previewDir === 'to_apu'
-                            ? previewStop.defaultMeetingPoint
-                            : previewStop.campusPickupPoint}
+                          {featuredOpenLobby
+                            ? featuredMeetingDisplay
+                            : previewDir === 'to_apu'
+                              ? previewStop.defaultMeetingPoint
+                              : previewStop.campusPickupPoint}
                         </span>
                       </div>
                     </div>
@@ -1157,50 +1282,85 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                         color: 'var(--brand)',
                       }}
                     >
-                      1 seat left
+                      {featuredOpenLobby
+                        ? `${featuredSeatsLeft} ${featuredSeatsLeft === 1 ? 'seat' : 'seats'} left`
+                        : `${riderCount} seats open`}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {['KR', 'AS', 'DO'].map((init) => (
-                        <span
-                          key={init}
-                          className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          {init}
-                        </span>
-                      ))}
-                      <span
-                        className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
-                        style={{
-                          borderColor: 'var(--brand)',
-                          color: 'var(--brand)',
-                        }}
-                      >
-                        +1
-                      </span>
-                      <span
-                        className="text-[11px] font-semibold ml-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        Leaving in 5 mins
-                      </span>
+                      {featuredOpenLobby ? (
+                        <>
+                          {featuredOpenLobby.riderInitials.slice(0, 4).map((init, idx) => (
+                            <span
+                              key={`${init}-${idx}`}
+                              className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {init}
+                            </span>
+                          ))}
+                          <span
+                            className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
+                            style={{
+                              borderColor: 'var(--brand)',
+                              color: 'var(--brand)',
+                            }}
+                          >
+                            +{featuredSeatsLeft}
+                          </span>
+                          <span
+                            className="text-[11px] font-semibold ml-0.5"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {featuredOpenLobby.departureLabel}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
+                            style={{
+                              borderColor: 'var(--brand)',
+                              color: 'var(--brand)',
+                            }}
+                          >
+                            +{riderCount}
+                          </span>
+                          <span
+                            className="text-[11px] font-semibold ml-0.5"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            Be the first to open a ride
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     {isMobile ? (
                       <a
-                        href="/login"
-                        onClick={(e) => handleLinkClick(e, '/login')}
+                        href={
+                          featuredOpenLobby && user
+                            ? `/app?join=${featuredOpenLobby.shortCode}`
+                            : '/login'
+                        }
+                        onClick={(e) =>
+                          handleLinkClick(
+                            e,
+                            featuredOpenLobby && user
+                              ? `/app?join=${featuredOpenLobby.shortCode}`
+                              : '/login'
+                          )
+                        }
                         className="text-xs font-extrabold inline-flex items-center gap-1 no-underline fs-focus-ring rounded-lg px-1"
                         style={{ color: 'var(--brand)' }}
                       >
-                        Join ride
+                        {featuredOpenLobby ? 'Join ride' : 'Start ride'}
                         <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                       </a>
                     ) : (
@@ -1245,7 +1405,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
             {[
               { value: '~RM 3.00', label: 'Typical per-student Grab split' },
               {
-                value: `${BUKIT_JALIL_STOPS.length} Stops`,
+                value: `${HOMEPAGE_STOPS.length} Stops`,
                 label: 'APU, Bukit Jalil, Sri Petaling & Serdang',
               },
               { value: '100% APU', label: 'Verified @mail.apu.edu.my & TP ID' },
@@ -1343,19 +1503,19 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 Preset Campus Routes
               </span>
               <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight m-0">
-                All {BUKIT_JALIL_STOPS.length} APU & nearby stops, both directions.
+                All {HOMEPAGE_STOPS.length} preset stops, to &amp; from APU.
               </h2>
               <p
                 className="text-sm sm:text-base m-0 leading-relaxed pt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Covering APU Campus, Bukit Jalil, Sri Petaling, Seri Kembangan, and any nearby
-                pickup spot with preset Grab pins and live bus-delay pulses.
+                Covering Bukit Jalil, Sri Petaling, and Seri Kembangan with preset Grab pins and
+                live bus-delay pulses — plus custom map pinning inside the app.
               </p>
             </div>
 
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-              {BUKIT_JALIL_STOPS.map((stop) => {
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+              {HOMEPAGE_STOPS.map((stop) => {
                 const splitMin = (stop.typicalFareMin / 4).toFixed(2);
                 const splitMax = (stop.typicalFareMax / 4).toFixed(2);
                 return (
@@ -1710,7 +1870,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 Top Stops
               </span>
               <ul className="m-0 p-0 list-none flex flex-col gap-2.5 text-[13px] font-medium">
-                {BUKIT_JALIL_STOPS.slice(0, 4).map((stop) => (
+                {HOMEPAGE_STOPS.slice(0, 4).map((stop) => (
                   <li key={stop.id}>
                     <a
                       href="#stops"

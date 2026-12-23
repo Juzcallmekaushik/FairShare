@@ -477,7 +477,7 @@ dialog.fs-dialog::backdrop {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
-.visually-hidden:where(:not(:focus-within, :active)) {
+.visually-hidden {
   position: absolute !important;
   clip-path: inset(50%) !important;
   overflow: hidden !important;
@@ -487,6 +487,34 @@ dialog.fs-dialog::backdrop {
   padding: 0 !important;
   border: 0 !important;
   white-space: nowrap !important;
+}
+
+.fs-file-trigger {
+  position: relative;
+}
+
+.fs-file-trigger:has(:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* Modern elevated card & floating dock surfaces */
+.fs-card {
+  background-color: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  box-shadow:
+    0 1px 2px rgba(15, 31, 24, 0.03),
+    0 10px 26px -14px rgba(15, 31, 24, 0.1);
+}
+
+.fs-floating-dock {
+  background-color: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 90%, transparent);
+  box-shadow:
+    0 12px 32px -10px rgba(15, 31, 24, 0.18),
+    0 2px 8px -2px rgba(15, 31, 24, 0.06);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
 }
 
 /* Smooth anchor scrolling respecting reduced motion */
@@ -1080,4 +1108,54 @@ html[data-vt-dir='fade']::view-transition-new(root) {
   ::view-transition-new(*) {
     animation: none !important;
   }
+}
+
+/* Custom Leaflet Map Markers for Other Spot Picker */
+.fs-map-campus-icon,
+.fs-map-user-icon {
+  background: transparent;
+  border: 0;
+}
+
+.fs-map-campus-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 24px;
+  border-radius: 9999px;
+  background-color: #0f1f18;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 2px solid #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 31, 24, 0.28);
+}
+
+.fs-map-pin {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: linear-gradient(135deg, #10b981, #059669);
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fs-map-pin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  transform: rotate(45deg);
+}
+
+.leaflet-container {
+  font-family: var(--font-sans);
 }

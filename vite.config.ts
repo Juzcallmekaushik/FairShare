@@ -20,7 +20,7 @@ export default defineConfig({
         name: 'FairShare',
         short_name: 'FairShare',
         description:
-          'Split Grab rides with fellow verified APU students to campus.',
+          'Split Grab, Bolt, inDrive, AirAsia & Maxim rides with verified APU students to campus.',
         theme_color: '#059669',
         background_color: '#f3f6f4',
         display: 'standalone',

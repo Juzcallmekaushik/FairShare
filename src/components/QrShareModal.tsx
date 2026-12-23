@@ -43,7 +43,7 @@ export function QrShareModal({ open, onClose, lobby }: QrShareModalProps) {
 
   if (!lobby) return null;
 
-  const route = getRouteEndpoints(lobby.stopId, lobby.direction);
+  const route = getRouteEndpoints(lobby.stopId, lobby.direction, lobby.meetingPoint);
   const breakdown = calculateFareBreakdown(lobby);
   const seatsLeft = Math.max(0, lobby.maxSeats - lobby.participants.length);
 

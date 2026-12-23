@@ -2,21 +2,33 @@ import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  Database,
   ImagePlus,
+  Loader2,
+  Lock,
   LogOut,
   Moon,
+  Phone,
   QrCode,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Sun,
   Monitor,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { dataService } from '../lib/dataService';
-import { compressQrImage, formatRm, getInitials, isPaymentQrImage } from '../lib/utils';
-import type { Gender, StudentProfile, ThemePreference } from '../types';
+import {
+  analyzeAndCropPaymentQr,
+  type QrAnalysisResult,
+} from '../lib/qrVerification';
+import {
+  formatMalaysiaPhone,
+  formatRm,
+  isPaymentQrImage,
+  isValidMalaysiaPhone,
+} from '../lib/utils';
+import { RiderAvatar } from './RiderAvatar';
+import type { StudentProfile, ThemePreference } from '../types';
 
 interface ProfileViewProps {
   profile: StudentProfile;
@@ -24,7 +36,7 @@ interface ProfileViewProps {
   onChangeTheme: (theme: ThemePreference) => void;
   onProfileUpdated: (next: StudentProfile) => void;
   onSignOut: () => void;
-  onResetDemo: () => void;
+  onResetDemo?: () => void;
 }
 
 export function ProfileView({
@@ -33,35 +45,41 @@ export function ProfileView({
   onChangeTheme,
   onProfileUpdated,
   onSignOut,
-  onResetDemo,
 }: ProfileViewProps) {
   const [fullName, setFullName] = useState(profile.fullName);
+  const [phoneNumber, setPhoneNumber] = useState(profile.phoneNumber);
   const [paymentHandle, setPaymentHandle] = useState(profile.paymentHandle);
-  const [gender, setGender] = useState<Gender>(profile.gender);
   const [saving, setSaving] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
-  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrAnalysis, setQrAnalysis] = useState<QrAnalysisResult | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const qrInputId = useId();
-
-  const isLive = dataService.isLiveMode();
 
   const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setQrError(null);
+    setMediaError(null);
     setUploadingQr(true);
     try {
-      const compressed = await compressQrImage(file);
-      setPaymentHandle(compressed);
+      const analysis = await analyzeAndCropPaymentQr(file);
+      setQrAnalysis(analysis);
+      if (!analysis.ok || !analysis.dataUrl) {
+        setMediaError(
+          analysis.reason ||
+            'Please upload a valid Malaysian DuitNow or Touch ’n Go payment QR screenshot.'
+        );
+        return;
+      }
+      setPaymentHandle(analysis.dataUrl);
       const updated = await dataService.updateProfile(profile.id, {
-        paymentHandle: compressed,
+        paymentHandle: analysis.dataUrl,
       });
       onProfileUpdated(updated);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
-      setQrError(err instanceof Error ? err.message : 'Could not update QR image.');
+      setMediaError(err instanceof Error ? err.message : 'Could not update QR image.');
     } finally {
       setUploadingQr(false);
       e.target.value = '';
@@ -70,12 +88,17 @@ export function ProfileView({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    setMediaError(null);
+    if (phoneNumber.trim() && !isValidMalaysiaPhone(phoneNumber)) {
+      setMediaError('Enter a valid Malaysian mobile number (e.g. 012-345 6789).');
+      return;
+    }
     setSaving(true);
     try {
       const updated = await dataService.updateProfile(profile.id, {
         fullName: fullName.trim() || profile.fullName,
+        phoneNumber: phoneNumber.trim() ? formatMalaysiaPhone(phoneNumber) : '',
         paymentHandle: paymentHandle.trim(),
-        gender,
       });
       onProfileUpdated(updated);
       setSavedNotice(true);
@@ -117,9 +140,12 @@ export function ProfileView({
         </div>
 
         <div className="flex items-center gap-3.5">
-          <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center text-lg font-black">
-            {getInitials(profile.fullName)}
-          </div>
+          <RiderAvatar
+            fullName={profile.fullName}
+            size="lg"
+            variant="inverse"
+            className="ring-2 ring-white/30"
+          />
           <div className="min-w-0">
             <h1 className="text-lg font-extrabold m-0 truncate">{profile.fullName}</h1>
             <p className="text-xs opacity-85 m-0 truncate">{profile.email}</p>
@@ -167,6 +193,17 @@ export function ProfileView({
           )}
         </div>
 
+        {mediaError && (
+          <div
+            role="alert"
+            className="rounded-xl p-2.5 text-xs font-semibold flex items-start gap-2"
+            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{mediaError}</span>
+          </div>
+        )}
+
         <div>
           <label htmlFor="prof-name" className="block text-xs font-bold mb-1">
             Display Name
@@ -182,6 +219,36 @@ export function ProfileView({
           />
         </div>
 
+        <div>
+          <label htmlFor="prof-phone" className="block text-xs font-bold mb-1">
+            WhatsApp / Mobile Number
+          </label>
+          <span
+            id="prof-phone-hint"
+            className="block text-[11px] mb-1.5"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            Visible only to matched riders inside your active lobby
+          </span>
+          <div className="fs-input-wrap relative">
+            <Phone
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ color: 'var(--text-muted)' }}
+              aria-hidden="true"
+            />
+            <input
+              id="prof-phone"
+              type="tel"
+              inputMode="tel"
+              placeholder="012-345 6789"
+              value={phoneNumber}
+              onChange={(e) => setPhoneNumber(e.target.value)}
+              aria-describedby="prof-phone-hint"
+              className="fs-input fs-input-with-icon font-mono-num"
+            />
+          </div>
+        </div>
+
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold flex items-center gap-1.5">
@@ -193,31 +260,15 @@ export function ProfileView({
             Shown to co-riders inside your Grab lobby for instant scan-to-pay
           </span>
 
-          {qrError && (
-            <div
-              role="alert"
-              className="rounded-xl p-2.5 text-xs font-semibold flex items-start gap-2"
-              style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
-            >
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{qrError}</span>
-            </div>
-          )}
-
-          <input
-            id={qrInputId}
-            type="file"
-            accept="image/*"
-            onChange={handleQrUpload}
-            className="visually-hidden"
-          />
-
           {isPaymentQrImage(paymentHandle) ? (
             <div
               className="rounded-2xl p-3 border flex items-center justify-between gap-3"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-subtle)',
+                borderColor:
+                  qrAnalysis && !qrAnalysis.ok
+                    ? 'color-mix(in srgb, var(--danger) 45%, var(--border-subtle))'
+                    : 'var(--border-subtle)',
               }}
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -232,55 +283,155 @@ export function ProfileView({
                   />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold">Payment QR uploaded</div>
-                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    Ready for lobby fare splits
+                  <div className="text-xs font-bold flex items-center gap-1">
+                    {uploadingQr ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        <span>Verifying QR...</span>
+                      </>
+                    ) : (
+                      'DuitNow QR verified'
+                    )}
+                  </div>
+                  <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                    {uploadingQr
+                      ? 'Checking DuitNow payload & CRC'
+                      : qrAnalysis?.ok && qrAnalysis.recipientName
+                        ? qrAnalysis.recipientName
+                        : 'Ready for lobby fare splits'}
                   </div>
                 </div>
               </div>
 
               <label
                 htmlFor={qrInputId}
-                className="px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer shrink-0 fs-focus-ring"
+                className="fs-file-trigger px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-primary)',
                 }}
               >
+                <input
+                  id={qrInputId}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleQrUpload}
+                  disabled={uploadingQr}
+                  className="visually-hidden"
+                />
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                {uploadingQr ? 'Saving...' : 'Replace'}
+                {uploadingQr ? 'Checking...' : 'Replace'}
               </label>
             </div>
           ) : (
             <label
               htmlFor={qrInputId}
-              className="rounded-2xl border-2 border-dashed p-4 flex items-center justify-center gap-2 text-xs font-bold cursor-pointer"
+              className="fs-file-trigger rounded-2xl border-2 border-dashed p-4 flex items-center justify-center gap-2 text-xs font-bold cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border-strong)',
                 color: 'var(--text-primary)',
               }}
             >
+              <input
+                id={qrInputId}
+                type="file"
+                accept="image/*"
+                onChange={handleQrUpload}
+                disabled={uploadingQr}
+                className="visually-hidden"
+              />
               <ImagePlus className="w-4 h-4" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-              <span>{uploadingQr ? 'Uploading QR...' : 'Upload DuitNow / TnG QR Image'}</span>
+              <span>{uploadingQr ? 'Verifying QR...' : 'Upload DuitNow / TnG QR Image'}</span>
             </label>
+          )}
+
+          {qrAnalysis && !uploadingQr && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="grid grid-cols-2 gap-1.5"
+              aria-label="Payment QR analysis checks"
+            >
+              {qrAnalysis.checks.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-xl px-2.5 py-1.5 border flex items-start gap-1.5"
+                  style={{
+                    backgroundColor: item.passed ? 'var(--brand-soft)' : 'var(--danger-soft)',
+                    borderColor: item.passed
+                      ? 'color-mix(in srgb, var(--brand) 28%, transparent)'
+                      : 'color-mix(in srgb, var(--danger) 30%, transparent)',
+                  }}
+                >
+                  {item.passed ? (
+                    <CheckCircle2
+                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                      style={{ color: 'var(--brand)' }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <XCircle
+                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                      style={{ color: 'var(--danger)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div className="min-w-0 leading-tight">
+                    <div
+                      className="text-[11px] font-bold truncate"
+                      style={{ color: item.passed ? 'var(--brand)' : 'var(--danger)' }}
+                    >
+                      {item.label}
+                    </div>
+                    <div
+                      className="text-[10px] truncate mt-0.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {item.detail}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 
-        <div>
-          <label htmlFor="prof-gender" className="block text-xs font-bold mb-1">
-            Gender (Safety Filter)
-          </label>
-          <select
-            id="prof-gender"
-            value={gender === 'female' || gender === 'male' ? gender : 'male'}
-            onChange={(e) => setGender(e.target.value as Gender)}
-            className="fs-input fs-select"
+        <div
+          className="rounded-2xl p-3 border flex items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-bold flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+              <span>Gender (Safety Filter)</span>
+            </div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              {profile.gender === 'female'
+                ? 'Female · Eligible for Ladies-Only rides (set at sign-up)'
+                : profile.gender === 'male'
+                  ? 'Male · Set at sign-up'
+                  : 'Set during account sign-up'}
+            </div>
+          </div>
+          <span
+            className="text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0"
+            style={{
+              backgroundColor:
+                profile.gender === 'female' ? 'var(--rose-soft)' : 'var(--bg-surface)',
+              color: profile.gender === 'female' ? 'var(--rose)' : 'var(--text-secondary)',
+            }}
           >
-            <option value="female">Female (Unlocks Ladies-Only rides)</option>
-            <option value="male">Male</option>
-          </select>
+            {profile.gender === 'female'
+              ? 'Female'
+              : profile.gender === 'male'
+                ? 'Male'
+                : 'Locked'}
+          </span>
         </div>
 
         <button
@@ -333,52 +484,6 @@ export function ProfileView({
             </button>
           ))}
         </div>
-      </section>
-
-      {/* Backend Mode Status */}
-      <section
-        className="rounded-3xl p-4 border space-y-2.5"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Database className="w-4 h-4" style={{ color: 'var(--brand)' }} />
-            <span className="text-sm font-extrabold">Backend Connection</span>
-          </div>
-          <span
-            className="text-[11px] font-bold px-2.5 py-0.5 rounded-full"
-            style={{
-              backgroundColor: isLive ? 'var(--brand-soft)' : 'var(--amber-soft)',
-              color: isLive ? 'var(--brand)' : 'var(--amber)',
-            }}
-          >
-            {isLive ? 'Supabase Realtime' : 'Interactive Demo'}
-          </span>
-        </div>
-        <p className="text-xs m-0 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-          {isLive
-            ? 'Connected to Supabase Postgres & Realtime channels for live campus matching.'
-            : 'Running locally with simulated APU students. Add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to .env and run supabase/schema.sql to go live.'}
-        </p>
-
-        {!isLive && (
-          <button
-            type="button"
-            onClick={onResetDemo}
-            className="w-full py-2.5 rounded-2xl text-xs font-bold border flex items-center justify-center gap-1.5 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Demo Lobbies
-          </button>
-        )}
       </section>
 
       {/* Sign Out */}

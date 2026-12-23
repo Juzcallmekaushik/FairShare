@@ -9,7 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { dataService } from '../lib/dataService';
-import { compressQrImage } from '../lib/utils';
+import { analyzeAndCropPaymentQr } from '../lib/qrVerification';
 import { BrandMark } from './BrandMark';
 import type { StudentProfile } from '../types';
 
@@ -39,10 +39,18 @@ export function PaymentQrSetupView({
     setError(null);
     setProcessing(true);
     try {
-      const compressed = await compressQrImage(file);
-      setQrDataUrl(compressed);
+      const analysis = await analyzeAndCropPaymentQr(file);
+      if (!analysis.ok || !analysis.dataUrl) {
+        setQrDataUrl('');
+        setError(
+          analysis.reason ||
+            'Please upload a valid Malaysian DuitNow or Touch ’n Go payment QR screenshot.'
+        );
+        return;
+      }
+      setQrDataUrl(analysis.dataUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not process QR image.');
+      setError(err instanceof Error ? err.message : 'Could not verify QR image.');
     } finally {
       setProcessing(false);
       e.target.value = '';

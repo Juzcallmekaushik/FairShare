@@ -1,8 +1,10 @@
 import { isSupabaseConfigured, supabase } from './supabase';
 import { createInitialDemoState, DEMO_BOT_STUDENTS } from './demoSeed';
+import { getRideProvider, normalizeRideProvider } from '../data/providers';
 import {
   calculateFareBreakdown,
   generateShortCode,
+  getInitials,
   isValidApuEmail,
   isValidTpNumber,
   normalizeTpNumber,
@@ -11,13 +13,17 @@ import type {
   CreateLobbyInput,
   Direction,
   Gender,
+  PublicOpenLobby,
   RideLobby,
   RideMessage,
   RideParticipant,
+  RideProvider,
+  StopFareStat,
   StopPulseStatus,
   StopReport,
   StudentProfile,
   UpdateLobbyBookingInput,
+  VehicleType,
 } from '../types';
 
 const DEMO_STORAGE_KEY = 'fairshare_demo_state_v1';
@@ -65,7 +71,21 @@ function saveDemoStore(store: DemoStore) {
 function loadDemoUser(): StudentProfile | null {
   try {
     const raw = localStorage.getItem(DEMO_USER_KEY);
-    return raw ? (JSON.parse(raw) as StudentProfile) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StudentProfile>;
+    if (!parsed.id || !parsed.email) return null;
+    return {
+      id: parsed.id,
+      email: parsed.email,
+      fullName: parsed.fullName ?? 'APU Student',
+      tpNumber: parsed.tpNumber ?? 'TP000000',
+      gender: parsed.gender ?? 'prefer_not',
+      avatarUrl: parsed.avatarUrl ?? '',
+      phoneNumber: parsed.phoneNumber ?? '',
+      paymentHandle: parsed.paymentHandle ?? '',
+      ridesCompleted: Number(parsed.ridesCompleted ?? 0),
+      totalSavedRm: Number(parsed.totalSavedRm ?? 0),
+    };
   } catch {
     return null;
   }
@@ -93,6 +113,8 @@ interface DbProfile {
   full_name: string;
   tp_number: string;
   gender: Gender;
+  avatar_url?: string | null;
+  phone_number?: string | null;
   payment_handle: string | null;
   rides_completed: number;
   total_saved_rm: number;
@@ -105,6 +127,8 @@ function mapProfile(row: DbProfile): StudentProfile {
     fullName: row.full_name,
     tpNumber: row.tp_number,
     gender: row.gender,
+    avatarUrl: row.avatar_url ?? '',
+    phoneNumber: row.phone_number ?? '',
     paymentHandle: row.payment_handle ?? '',
     ridesCompleted: Number(row.rides_completed ?? 0),
     totalSavedRm: Number(row.total_saved_rm ?? 0),
@@ -170,6 +194,8 @@ export const dataService = {
         fullName,
         tpNumber,
         gender: params.gender,
+        avatarUrl: '',
+        phoneNumber: '',
         paymentHandle,
         ridesCompleted: 3,
         totalSavedRm: 27.5,
@@ -238,6 +264,8 @@ export const dataService = {
         fullName: tpMatch ? `APU Student (${tpMatch[1].toUpperCase()})` : 'APU Student',
         tpNumber: tpMatch ? tpMatch[1].toUpperCase() : 'TP074102',
         gender: 'prefer_not',
+        avatarUrl: '',
+        phoneNumber: '',
         paymentHandle: 'DuitNow: 012-889 4412',
         ridesCompleted: 5,
         totalSavedRm: 44.0,
@@ -292,6 +320,8 @@ export const dataService = {
             fullName: 'Aina Sofea',
             tpNumber: 'TP074820',
             gender: 'female',
+            avatarUrl: '',
+            phoneNumber: '018-774 2219',
             paymentHandle: 'DuitNow / TnG: 018-774 2219',
             ridesCompleted: 8,
             totalSavedRm: 73.5,
@@ -302,6 +332,8 @@ export const dataService = {
             fullName: 'Kaushik Reddy',
             tpNumber: 'TP074518',
             gender: 'male',
+            avatarUrl: '',
+            phoneNumber: '012-604 8819',
             paymentHandle: 'DuitNow / TnG: 012-604 8819',
             ridesCompleted: 12,
             totalSavedRm: 108.75,
@@ -320,14 +352,16 @@ export const dataService = {
 
   async updateProfile(
     userId: string,
-    updates: Partial<Pick<StudentProfile, 'fullName' | 'paymentHandle' | 'gender'>>
+    updates: Partial<
+      Pick<StudentProfile, 'fullName' | 'paymentHandle' | 'avatarUrl' | 'phoneNumber'>
+    >
   ): Promise<StudentProfile> {
     if (!this.isLiveMode() || !supabase) {
       const current = loadDemoUser();
       if (!current) throw new Error('Not signed in');
       const next = { ...current, ...updates };
       saveDemoUser(next);
-      // Sync participant display names inside demo lobbies
+      // Sync participant display details inside demo lobbies
       const store = loadDemoStore();
       store.lobbies = store.lobbies.map((l) => ({
         ...l,
@@ -337,7 +371,8 @@ export const dataService = {
                 ...p,
                 fullName: next.fullName,
                 paymentHandle: next.paymentHandle,
-                gender: next.gender,
+                avatarUrl: next.avatarUrl,
+                phoneNumber: next.phoneNumber,
               }
             : p
         ),
@@ -353,7 +388,8 @@ export const dataService = {
         ...(updates.paymentHandle !== undefined
           ? { payment_handle: updates.paymentHandle }
           : {}),
-        ...(updates.gender !== undefined ? { gender: updates.gender } : {}),
+        ...(updates.avatarUrl !== undefined ? { avatar_url: updates.avatarUrl } : {}),
+        ...(updates.phoneNumber !== undefined ? { phone_number: updates.phoneNumber } : {}),
       })
       .eq('id', userId)
       .select('*')
@@ -385,6 +421,7 @@ export const dataService = {
             full_name,
             tp_number,
             gender,
+            phone_number,
             payment_handle
           )
         )
@@ -406,10 +443,13 @@ export const dataService = {
         fullName: p.profiles?.full_name ?? 'APU Student',
         tpNumber: p.profiles?.tp_number ?? 'TP000000',
         gender: p.profiles?.gender ?? 'prefer_not',
+        avatarUrl: '',
+        phoneNumber: p.profiles?.phone_number ?? '',
         paymentHandle: p.profiles?.payment_handle ?? '',
         isHost: Boolean(p.is_host),
         isReady: Boolean(p.is_ready),
         hasPaid: Boolean(p.has_paid),
+        paymentReceiptUrl: p.payment_receipt_url ?? '',
         joinedAt: p.joined_at,
       }));
       participants.sort((a, b) => Number(b.isHost) - Number(a.isHost));
@@ -420,6 +460,7 @@ export const dataService = {
         hostId: row.host_id,
         stopId: row.stop_id,
         direction: row.direction,
+        rideProvider: normalizeRideProvider(row.ride_provider),
         vehicleType: row.vehicle_type,
         maxSeats: row.max_seats,
         genderPreference: row.gender_preference,
@@ -429,10 +470,12 @@ export const dataService = {
         estimatedFareRm: Number(row.estimated_fare_rm),
         actualFareRm: row.actual_fare_rm !== null ? Number(row.actual_fare_rm) : null,
         tollRm: Number(row.toll_rm ?? 0),
+        fareScreenshotUrl: row.fare_screenshot_url ?? '',
         grabPlate: row.grab_plate ?? '',
         grabCarModel: row.grab_car_model ?? '',
         grabEtaMins: row.grab_eta_mins !== null ? Number(row.grab_eta_mins) : null,
         createdAt: row.created_at,
+        lastActivityAt: row.last_activity_at ?? row.created_at,
         participants,
       };
     });
@@ -443,6 +486,7 @@ export const dataService = {
     input: CreateLobbyInput
   ): Promise<RideLobby> {
     const maxSeats = input.vehicleType === 'grab_6' ? 6 : 4;
+    const providerMeta = getRideProvider(input.rideProvider);
     if (input.genderPreference === 'ladies_only' && user.gender !== 'female') {
       throw new Error('Only students with Female selected in profile can host a Ladies-Only ride.');
     }
@@ -458,6 +502,7 @@ export const dataService = {
         hostId: user.id,
         stopId: input.stopId,
         direction: input.direction,
+        rideProvider: providerMeta.id,
         vehicleType: input.vehicleType,
         maxSeats,
         genderPreference: input.genderPreference,
@@ -467,10 +512,12 @@ export const dataService = {
         estimatedFareRm: input.estimatedFareRm,
         actualFareRm: null,
         tollRm: 0,
+        fareScreenshotUrl: input.fareScreenshotUrl ?? '',
         grabPlate: '',
         grabCarModel: '',
         grabEtaMins: null,
         createdAt: now,
+        lastActivityAt: now,
         participants: [
           {
             id: `part-${Date.now()}`,
@@ -479,6 +526,8 @@ export const dataService = {
             fullName: user.fullName,
             tpNumber: user.tpNumber,
             gender: user.gender,
+            avatarUrl: user.avatarUrl,
+            phoneNumber: user.phoneNumber,
             paymentHandle: user.paymentHandle,
             isHost: true,
             isReady: true,
@@ -494,7 +543,7 @@ export const dataService = {
           lobbyId: id,
           userId: null,
           senderName: 'FairShare',
-          body: `${user.fullName} opened a ${maxSeats}-seater Grab lobby. Share the QR code with students at the bus stop!`,
+          body: `${user.fullName} opened a ${maxSeats}-seater ${providerMeta.name} lobby. Share the QR code with students at the bus stop!`,
           isSystem: true,
           createdAt: now,
         },
@@ -511,12 +560,14 @@ export const dataService = {
         host_id: user.id,
         stop_id: input.stopId,
         direction: input.direction,
+        ride_provider: providerMeta.id,
         vehicle_type: input.vehicleType,
         max_seats: maxSeats,
         gender_preference: input.genderPreference,
         departure_label: input.departureLabel,
         meeting_point: input.meetingPoint.trim(),
         estimated_fare_rm: input.estimatedFareRm,
+        ...(input.fareScreenshotUrl ? { fare_screenshot_url: input.fareScreenshotUrl } : {}),
       })
       .select('*')
       .single();
@@ -537,7 +588,7 @@ export const dataService = {
       lobby_id: lobbyRow.id,
       user_id: user.id,
       sender_name: 'FairShare',
-      body: `${user.fullName} opened a ${maxSeats}-seater Grab lobby. Share the QR code to fill seats fast!`,
+      body: `${user.fullName} opened a ${maxSeats}-seater ${providerMeta.name} lobby. Share the QR code to fill seats fast!`,
       is_system: true,
     });
 
@@ -571,6 +622,8 @@ export const dataService = {
         fullName: user.fullName,
         tpNumber: user.tpNumber,
         gender: user.gender,
+        avatarUrl: user.avatarUrl,
+        phoneNumber: user.phoneNumber,
         paymentHandle: user.paymentHandle,
         isHost: false,
         isReady: false,
@@ -627,11 +680,38 @@ export const dataService = {
       const lobby = store.lobbies[idx];
       const isHost = lobby.hostId === user.id;
 
-      if (isHost) {
+      const remaining = lobby.participants
+        .filter((p) => p.userId !== user.id)
+        .sort((a, b) => new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime());
+
+      if (remaining.length === 0) {
         lobby.status = 'cancelled';
         store.lobbies = store.lobbies.filter((l) => l.id !== lobbyId);
+      } else if (isHost) {
+        const nextHost = remaining[0];
+        lobby.hostId = nextHost.userId;
+        lobby.participants = remaining.map((p) =>
+          p.userId === nextHost.userId
+            ? { ...p, isHost: true, isReady: true, hasPaid: true }
+            : p
+        );
+        if (lobby.status === 'ready' && lobby.participants.length < lobby.maxSeats) {
+          lobby.status = 'open';
+        }
+        store.messages[lobby.id] = [
+          ...(store.messages[lobby.id] ?? []),
+          {
+            id: `msg-${Date.now()}`,
+            lobbyId: lobby.id,
+            userId: null,
+            senderName: 'FairShare',
+            body: `${user.fullName} left the lobby. ${nextHost.fullName} is now the new lobby host.`,
+            isSystem: true,
+            createdAt: new Date().toISOString(),
+          },
+        ];
       } else {
-        lobby.participants = lobby.participants.filter((p) => p.userId !== user.id);
+        lobby.participants = remaining;
         if (lobby.status === 'ready' && lobby.participants.length < lobby.maxSeats) {
           lobby.status = 'open';
         }
@@ -652,30 +732,11 @@ export const dataService = {
       return;
     }
 
-    const { data: lobby } = await supabase
-      .from('ride_lobbies')
-      .select('host_id')
-      .eq('id', lobbyId)
-      .single();
-
-    if (lobby?.host_id === user.id) {
-      await supabase
-        .from('ride_lobbies')
-        .update({ status: 'cancelled' })
-        .eq('id', lobbyId);
-    } else {
-      await supabase.from('ride_messages').insert({
-        lobby_id: lobbyId,
-        user_id: user.id,
-        sender_name: 'FairShare',
-        body: `${user.fullName} left the lobby.`,
-        is_system: true,
-      });
-      await supabase
-        .from('ride_participants')
-        .delete()
-        .eq('lobby_id', lobbyId)
-        .eq('user_id', user.id);
+    const { error } = await supabase.rpc('leave_ride_lobby', {
+      p_lobby_id: lobbyId,
+    });
+    if (error) {
+      throw new Error(error.message);
     }
   },
 
@@ -697,12 +758,80 @@ export const dataService = {
     }
 
     const dbField = field === 'isReady' ? 'is_ready' : 'has_paid';
+    const updateBody: Record<string, unknown> = { [dbField]: value };
     const { error } = await supabase
       .from('ride_participants')
-      .update({ [dbField]: value })
+      .update(updateBody)
       .eq('lobby_id', lobbyId)
       .eq('user_id', targetUserId);
     if (error) throw new Error(error.message);
+  },
+
+  async submitPaymentReceipt(
+    lobbyId: string,
+    targetUserId: string,
+    actor: StudentProfile,
+    receiptDataUrl: string,
+    amountRm?: number
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const firstName = actor.fullName.split(' ')[0];
+    const notice =
+      amountRm !== undefined
+        ? `${firstName} uploaded a verified payment receipt (RM ${amountRm.toFixed(2)}).`
+        : `${firstName} uploaded a verified payment receipt.`;
+
+    if (!this.isLiveMode() || !supabase) {
+      const store = loadDemoStore();
+      const lobby = store.lobbies.find((l) => l.id === lobbyId);
+      if (!lobby) return;
+      lobby.participants = lobby.participants.map((p) =>
+        p.userId === targetUserId
+          ? { ...p, hasPaid: true, paymentReceiptUrl: receiptDataUrl }
+          : p
+      );
+      lobby.lastActivityAt = nowIso;
+      store.messages[lobby.id] = [
+        ...(store.messages[lobby.id] ?? []),
+        {
+          id: `msg-${Date.now()}`,
+          lobbyId: lobby.id,
+          userId: null,
+          senderName: 'FairShare',
+          body: notice,
+          isSystem: true,
+          createdAt: nowIso,
+        },
+      ];
+      saveDemoStore(store);
+      return;
+    }
+
+    const { error } = await supabase
+      .from('ride_participants')
+      .update({
+        has_paid: true,
+        payment_receipt_url: receiptDataUrl,
+      })
+      .eq('lobby_id', lobbyId)
+      .eq('user_id', targetUserId);
+
+    if (error) {
+      if (error.message.toLowerCase().includes('payment_receipt_url')) {
+        throw new Error(
+          'Database missing payment_receipt_url column. Run the latest SQL migration in Supabase.'
+        );
+      }
+      throw new Error(error.message);
+    }
+
+    await supabase.from('ride_messages').insert({
+      lobby_id: lobbyId,
+      user_id: actor.id,
+      sender_name: 'FairShare',
+      body: notice,
+      is_system: true,
+    });
   },
 
   async updateLobbyBooking(
@@ -717,6 +846,7 @@ export const dataService = {
 
       const prevStatus = lobby.status;
       Object.assign(lobby, updates);
+      lobby.lastActivityAt = new Date().toISOString();
 
       // Update saved RM stats in demo user profile when ride completes
       if (updates.status === 'completed' && prevStatus !== 'completed' && currentUser) {
@@ -732,9 +862,10 @@ export const dataService = {
       }
 
       if (updates.status && updates.status !== prevStatus) {
+        const providerName = getRideProvider(lobby.rideProvider).name;
         const statusMsgMap: Record<string, string> = {
-          ready: 'All riders ready — host is about to book Grab!',
-          booked: `Grab booked!${lobby.grabPlate ? ` Plate: ${lobby.grabPlate}` : ''}${lobby.grabCarModel ? ` (${lobby.grabCarModel})` : ''}`,
+          ready: `All riders ready — host is about to book ${providerName}!`,
+          booked: `${providerName} booked!${lobby.grabPlate ? ` Plate: ${lobby.grabPlate}` : ''}${lobby.grabCarModel ? ` (${lobby.grabCarModel})` : ''}`,
           on_the_way: 'On the way! Remember to settle your split via DuitNow / TnG.',
           completed: 'Arrived safely! Thanks for splitting fairly with FairShare.',
         };
@@ -761,8 +892,12 @@ export const dataService = {
 
     const dbUpdates: Record<string, unknown> = {};
     if (updates.status !== undefined) dbUpdates.status = updates.status;
+    if (updates.rideProvider !== undefined) dbUpdates.ride_provider = updates.rideProvider;
     if (updates.actualFareRm !== undefined) dbUpdates.actual_fare_rm = updates.actualFareRm;
     if (updates.tollRm !== undefined) dbUpdates.toll_rm = updates.tollRm;
+    if (updates.fareScreenshotUrl !== undefined) {
+      dbUpdates.fare_screenshot_url = updates.fareScreenshotUrl;
+    }
     if (updates.grabPlate !== undefined) dbUpdates.grab_plate = updates.grabPlate;
     if (updates.grabCarModel !== undefined) dbUpdates.grab_car_model = updates.grabCarModel;
     if (updates.grabEtaMins !== undefined) dbUpdates.grab_eta_mins = updates.grabEtaMins;
@@ -772,6 +907,204 @@ export const dataService = {
       .update(dbUpdates)
       .eq('id', lobbyId);
     if (error) throw new Error(error.message);
+
+    // Best-effort bump of last_activity_at (safe if column isn't migrated yet)
+    void supabase
+      .from('ride_lobbies')
+      .update({ last_activity_at: new Date().toISOString() })
+      .eq('id', lobbyId);
+  },
+
+  async updateLobbyFareProof(
+    lobbyId: string,
+    user: StudentProfile,
+    payload: {
+      fareScreenshotUrl?: string;
+      actualFareRm?: number;
+      rideProvider?: RideProvider;
+      grabPlate?: string;
+      grabCarModel?: string;
+      grabEtaMins?: number;
+    }
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const isDriverOnlyUpdate = !payload.fareScreenshotUrl && Boolean(payload.grabPlate || payload.grabCarModel);
+    const parts: string[] = [
+      isDriverOnlyUpdate
+        ? `${user.fullName.split(' ')[0]} shared verified driver details`
+        : `${user.fullName.split(' ')[0]} updated the verified fare screenshot`,
+    ];
+    if (payload.actualFareRm !== undefined) {
+      parts.push(`(RM ${payload.actualFareRm.toFixed(2)})`);
+    }
+    if (payload.grabPlate) {
+      parts.push(`· Plate ${payload.grabPlate.toUpperCase()}`);
+    }
+    if (payload.grabCarModel) {
+      parts.push(`(${payload.grabCarModel})`);
+    }
+    if (payload.grabEtaMins !== undefined) {
+      parts.push(`· ETA ${payload.grabEtaMins}m`);
+    }
+    const notice = `${parts.join(' ')}.`;
+
+    if (!this.isLiveMode() || !supabase) {
+      const store = loadDemoStore();
+      const lobby = store.lobbies.find((l) => l.id === lobbyId);
+      if (!lobby) return;
+      if (payload.fareScreenshotUrl) lobby.fareScreenshotUrl = payload.fareScreenshotUrl;
+      if (payload.actualFareRm !== undefined) lobby.actualFareRm = payload.actualFareRm;
+      if (payload.rideProvider) lobby.rideProvider = payload.rideProvider;
+      if (payload.grabPlate) lobby.grabPlate = payload.grabPlate.toUpperCase();
+      if (payload.grabCarModel) lobby.grabCarModel = payload.grabCarModel;
+      if (payload.grabEtaMins !== undefined) lobby.grabEtaMins = payload.grabEtaMins;
+      lobby.lastActivityAt = nowIso;
+      store.messages[lobby.id] = [
+        ...(store.messages[lobby.id] ?? []),
+        {
+          id: `msg-${Date.now()}`,
+          lobbyId: lobby.id,
+          userId: null,
+          senderName: 'FairShare',
+          body: notice,
+          isSystem: true,
+          createdAt: nowIso,
+        },
+      ];
+      saveDemoStore(store);
+      return;
+    }
+
+    // Prefer participant-safe RPC so both hosts and co-riders can update verified fare/driver proof
+    const { error: rpcErr } = await supabase.rpc('update_lobby_fare_proof', {
+      p_lobby_id: lobbyId,
+      p_fare_screenshot_url: payload.fareScreenshotUrl ?? '',
+      p_actual_fare_rm: payload.actualFareRm ?? null,
+      p_ride_provider: payload.rideProvider ?? null,
+      p_grab_plate: payload.grabPlate ?? null,
+      p_grab_car_model: payload.grabCarModel ?? null,
+    });
+
+    if (!rpcErr) {
+      if (payload.grabEtaMins !== undefined) {
+        void supabase
+          .from('ride_lobbies')
+          .update({ grab_eta_mins: payload.grabEtaMins })
+          .eq('id', lobbyId);
+      }
+      return;
+    }
+
+    // Fallback for hosts if the RPC hasn't been installed yet in Supabase
+    const dbUpdates: Record<string, unknown> = {};
+    if (payload.fareScreenshotUrl) dbUpdates.fare_screenshot_url = payload.fareScreenshotUrl;
+    if (payload.actualFareRm !== undefined) dbUpdates.actual_fare_rm = payload.actualFareRm;
+    if (payload.rideProvider) dbUpdates.ride_provider = payload.rideProvider;
+    if (payload.grabPlate) dbUpdates.grab_plate = payload.grabPlate.toUpperCase();
+    if (payload.grabCarModel) dbUpdates.grab_car_model = payload.grabCarModel;
+    if (payload.grabEtaMins !== undefined) dbUpdates.grab_eta_mins = payload.grabEtaMins;
+
+    const { error } = await supabase
+      .from('ride_lobbies')
+      .update(dbUpdates)
+      .eq('id', lobbyId);
+    if (error) {
+      throw new Error(
+        'Could not update ride proof. Run the latest schema.sql in Supabase so co-riders can update verified fares.'
+      );
+    }
+
+    await supabase.from('ride_messages').insert({
+      lobby_id: lobbyId,
+      user_id: user.id,
+      sender_name: 'FairShare',
+      body: notice,
+      is_system: true,
+    });
+  },
+
+  async extendLobbyActivity(lobbyId: string, user: StudentProfile): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const notice = `${user.fullName.split(' ')[0]} extended this ride for another 15 minutes.`;
+
+    if (!this.isLiveMode() || !supabase) {
+      const store = loadDemoStore();
+      const lobby = store.lobbies.find((l) => l.id === lobbyId);
+      if (!lobby) return;
+      lobby.lastActivityAt = nowIso;
+      store.messages[lobby.id] = [
+        ...(store.messages[lobby.id] ?? []),
+        {
+          id: `msg-${Date.now()}`,
+          lobbyId: lobby.id,
+          userId: null,
+          senderName: 'FairShare',
+          body: notice,
+          isSystem: true,
+          createdAt: nowIso,
+        },
+      ];
+      saveDemoStore(store);
+      return;
+    }
+
+    // Best-effort update of last_activity_at (works even before optional SQL migration)
+    await supabase
+      .from('ride_lobbies')
+      .update({ last_activity_at: nowIso })
+      .eq('id', lobbyId);
+
+    await supabase.from('ride_messages').insert({
+      lobby_id: lobbyId,
+      user_id: user.id,
+      sender_name: 'FairShare',
+      body: notice,
+      is_system: true,
+    });
+  },
+
+  async cancelLobby(
+    lobbyId: string,
+    user: StudentProfile,
+    reason = 'Ride cancelled due to inactivity.'
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+
+    if (!this.isLiveMode() || !supabase) {
+      const store = loadDemoStore();
+      const lobby = store.lobbies.find((l) => l.id === lobbyId);
+      if (!lobby) return;
+      lobby.status = 'cancelled';
+      lobby.lastActivityAt = nowIso;
+      store.messages[lobby.id] = [
+        ...(store.messages[lobby.id] ?? []),
+        {
+          id: `msg-${Date.now()}`,
+          lobbyId: lobby.id,
+          userId: null,
+          senderName: 'FairShare',
+          body: reason,
+          isSystem: true,
+          createdAt: nowIso,
+        },
+      ];
+      saveDemoStore(store);
+      return;
+    }
+
+    const { error } = await supabase
+      .from('ride_lobbies')
+      .update({ status: 'cancelled' })
+      .eq('id', lobbyId);
+    if (error) throw new Error(error.message);
+
+    await supabase.from('ride_messages').insert({
+      lobby_id: lobbyId,
+      user_id: user.id,
+      sender_name: 'FairShare',
+      body: reason,
+      is_system: true,
+    });
   },
 
   async fetchMessages(lobbyId: string): Promise<RideMessage[]> {
@@ -835,11 +1168,14 @@ export const dataService = {
   },
 
   async fetchStopReports(): Promise<StopReport[]> {
+    const cutoffMs = Date.now() - 10 * 60_000;
     if (!this.isLiveMode() || !supabase) {
-      return loadDemoStore().reports;
+      return loadDemoStore().reports.filter(
+        (r) => new Date(r.createdAt).getTime() >= cutoffMs
+      );
     }
 
-    const since = new Date(Date.now() - 45 * 60_000).toISOString();
+    const since = new Date(cutoffMs).toISOString();
     const { data, error } = await supabase
       .from('stop_reports')
       .select('*')
@@ -857,6 +1193,141 @@ export const dataService = {
       status: r.status,
       createdAt: r.created_at,
     }));
+  },
+
+  async fetchPublicStopFareStats(): Promise<StopFareStat[]> {
+    const aggregateRows = (
+      rows: {
+        stop_id: string;
+        vehicle_type: string;
+        actual_fare_rm: number | null;
+        estimated_fare_rm: number;
+        toll_rm: number | null;
+      }[]
+    ): StopFareStat[] => {
+      const buckets = new Map<
+        string,
+        { stopId: string; vehicleType: VehicleType; sum: number; count: number }
+      >();
+      for (const r of rows) {
+        const vt: VehicleType = r.vehicle_type === 'grab_6' ? 'grab_6' : 'grab_4';
+        const fare = Number(r.actual_fare_rm ?? r.estimated_fare_rm) + Number(r.toll_rm ?? 0);
+        if (!Number.isFinite(fare) || fare <= 0) continue;
+        const key = `${r.stop_id}::${vt}`;
+        const cur = buckets.get(key) ?? {
+          stopId: r.stop_id,
+          vehicleType: vt,
+          sum: 0,
+          count: 0,
+        };
+        cur.sum += fare;
+        cur.count += 1;
+        buckets.set(key, cur);
+      }
+      return Array.from(buckets.values()).map((b) => ({
+        stopId: b.stopId,
+        vehicleType: b.vehicleType,
+        rideCount: b.count,
+        avgFareRm: Number((b.sum / b.count).toFixed(2)),
+      }));
+    };
+
+    if (!this.isLiveMode() || !supabase) {
+      const store = loadDemoStore();
+      return aggregateRows(
+        store.lobbies
+          .filter((l) => l.status !== 'cancelled')
+          .map((l) => ({
+            stop_id: l.stopId,
+            vehicle_type: l.vehicleType,
+            actual_fare_rm: l.actualFareRm,
+            estimated_fare_rm: l.estimatedFareRm,
+            toll_rm: l.tollRm,
+          }))
+      );
+    }
+
+    // 1) Prefer anonymized public RPC (works for both logged-out & logged-in visitors)
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'get_public_stop_fare_stats'
+    );
+    if (!rpcError && Array.isArray(rpcData)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return rpcData.map((row: any): StopFareStat => ({
+        stopId: String(row.stop_id),
+        vehicleType: row.vehicle_type === 'grab_6' ? 'grab_6' : 'grab_4',
+        rideCount: Number(row.ride_count ?? 0),
+        avgFareRm: Number(row.avg_fare_rm ?? 0),
+      }));
+    }
+
+    // 2) Graceful fallback if RPC isn't installed yet (works whenever authenticated)
+    const { data, error } = await supabase
+      .from('ride_lobbies')
+      .select('stop_id, vehicle_type, actual_fare_rm, estimated_fare_rm, toll_rm')
+      .neq('status', 'cancelled')
+      .limit(300);
+
+    if (error || !data) return [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return aggregateRows(data as any[]);
+  },
+
+  async fetchPublicOpenLobbies(): Promise<PublicOpenLobby[]> {
+    const mapFromLobbies = (list: RideLobby[]): PublicOpenLobby[] =>
+      list
+        .filter(
+          (l) =>
+            ['open', 'ready'].includes(l.status) && l.participants.length < l.maxSeats
+        )
+        .sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+        .slice(0, 20)
+        .map((l) => ({
+          shortCode: l.shortCode,
+          stopId: l.stopId,
+          direction: l.direction,
+          maxSeats: l.maxSeats,
+          seatsFilled: l.participants.length,
+          departureLabel: l.departureLabel,
+          meetingPoint: l.meetingPoint,
+          riderInitials: l.participants.map((p) => getInitials(p.fullName)),
+          createdAt: l.createdAt,
+        }));
+
+    if (!this.isLiveMode() || !supabase) {
+      return mapFromLobbies(loadDemoStore().lobbies);
+    }
+
+    // 1) Prefer anonymized public RPC (works for both logged-out & logged-in visitors)
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'get_public_open_lobbies'
+    );
+    if (!rpcError && Array.isArray(rpcData)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return rpcData.map((row: any): PublicOpenLobby => ({
+        shortCode: String(row.short_code),
+        stopId: String(row.stop_id),
+        direction: row.direction === 'from_apu' ? 'from_apu' : 'to_apu',
+        maxSeats: Number(row.max_seats) === 6 ? 6 : 4,
+        seatsFilled: Number(row.seats_filled ?? 0),
+        departureLabel: String(row.departure_label || 'Leaving soon'),
+        meetingPoint: String(row.meeting_point || ''),
+        riderInitials: Array.isArray(row.rider_initials)
+          ? row.rider_initials.map((x: unknown) => String(x).slice(0, 2).toUpperCase())
+          : [],
+        createdAt: String(row.created_at),
+      }));
+    }
+
+    // 2) Graceful fallback if RPC isn't installed yet (works when authenticated)
+    try {
+      const liveLobbies = await this.fetchLobbies();
+      return mapFromLobbies(liveLobbies);
+    } catch {
+      return [];
+    }
   },
 
   async reportStopPulse(
@@ -912,6 +1383,8 @@ export const dataService = {
       fullName: candidate.fullName,
       tpNumber: candidate.tpNumber,
       gender: candidate.gender,
+      avatarUrl: candidate.avatarUrl,
+      phoneNumber: candidate.phoneNumber,
       paymentHandle: candidate.paymentHandle,
       isHost: false,
       isReady: true,

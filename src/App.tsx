@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Compass, Ticket, User } from 'lucide-react';
+import { Clock, Compass, Ticket, User } from 'lucide-react';
 import { AuthView } from './components/AuthView';
 import { BrandMark } from './components/BrandMark';
 import { CreateRideModal } from './components/CreateRideModal';
+import { ExtendRideModal } from './components/ExtendRideModal';
 import { HomePage } from './components/HomePage';
 import { JoinCodeModal } from './components/JoinCodeModal';
 import { MyRidesView } from './components/MyRidesView';
-import { PaymentQrSetupView } from './components/PaymentQrSetupView';
+import { OnboardingView } from './components/OnboardingView';
 import { ProfileView } from './components/ProfileView';
 import { QrShareModal } from './components/QrShareModal';
 import { RideLobbyView } from './components/RideLobbyView';
+import { RiderAvatar } from './components/RiderAvatar';
 import { StopFeedView } from './components/StopFeedView';
 import { useIsMobileDevice } from './hooks/useIsMobileDevice';
 import { dataService } from './lib/dataService';
-import { isPaymentQrImage } from './lib/utils';
+import {
+  buildLobbyActivitySignature,
+  evaluateLobbyInactivity,
+  formatCountdownMmSs,
+  getLobbyLastActivityMs,
+  loadStoredLobbyActivity,
+  saveStoredLobbyActivity,
+} from './lib/lobbyActivity';
+import { needsOnboarding } from './lib/utils';
 import { runViewTransition, type TransitionDirection } from './lib/viewTransition';
 import type {
   CreateLobbyInput,
+  CustomSpotLocation,
   Direction,
   RideLobby,
   RideMessage,
@@ -29,10 +40,39 @@ import type {
 type NavTab = 'stops' | 'rides' | 'profile';
 
 const THEME_STORAGE_KEY = 'fairshare_theme_pref_v2';
+const PULSE_COOLDOWN_MS = 10 * 60_000;
+const PULSE_COOLDOWN_STORAGE_KEY = 'fairshare_pulse_cooldowns_v1';
+
+function loadPulseCooldowns(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(PULSE_COOLDOWN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const now = Date.now();
+    const active: Record<string, number> = {};
+    for (const [k, exp] of Object.entries(parsed)) {
+      if (typeof exp === 'number' && exp > now) {
+        active[k] = exp;
+      }
+    }
+    return active;
+  } catch {
+    return {};
+  }
+}
+
+function savePulseCooldowns(map: Record<string, number>) {
+  try {
+    localStorage.setItem(PULSE_COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const ROUTE_DEPTH: Record<string, number> = {
   '/': 0,
   '/login': 1,
+  '/onboarding': 1.5,
   '/setup-qr': 1.5,
   '/app': 2,
 };
@@ -76,6 +116,7 @@ export function App() {
 
   const [selectedStopId, setSelectedStopId] = useState<string>('lrt-bj');
   const [direction, setDirection] = useState<Direction>('to_apu');
+  const [customSpot, setCustomSpot] = useState<CustomSpotLocation | null>(null);
 
   const [lobbies, setLobbies] = useState<RideLobby[]>([]);
   const [reports, setReports] = useState<StopReport[]>([]);
@@ -87,7 +128,17 @@ export function App() {
   const [qrOpen, setQrOpen] = useState(false);
 
   const [joiningId, setJoiningId] = useState<string | null>(null);
-  const [pulseJustSent, setPulseJustSent] = useState(false);
+  const [pulseCooldowns, setPulseCooldowns] = useState<Record<string, number>>(() =>
+    loadPulseCooldowns()
+  );
+  const [lobbyActivityMap, setLobbyActivityMap] = useState<Record<string, number>>(() =>
+    loadStoredLobbyActivity()
+  );
+  const [inactivityTick, setInactivityTick] = useState(() => Date.now());
+  const [dismissedExtendId, setDismissedExtendId] = useState<string | null>(null);
+  const [extendBusy, setExtendBusy] = useState(false);
+  const lobbySignaturesRef = useRef<Record<string, string>>({});
+  const autoCancellingIdsRef = useRef<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -212,22 +263,23 @@ export function App() {
 
   const isHomeRoute = locationState.pathname === '/';
   const isLoginRoute = locationState.pathname === '/login';
-  const isSetupQrRoute = locationState.pathname === '/setup-qr';
+  const isOnboardingRoute =
+    locationState.pathname === '/onboarding' || locationState.pathname === '/setup-qr';
   const isAppRoute = locationState.pathname === '/app';
-  const needsPaymentQr = Boolean(user && !isPaymentQrImage(user.paymentHandle));
+  const requiresOnboarding = needsOnboarding(user);
 
   // Keep page title accurate for each route
   useEffect(() => {
     if (isLoginRoute) {
       document.title = 'Log In — FairShare';
-    } else if (isSetupQrRoute) {
-      document.title = 'Upload Payment QR — FairShare';
+    } else if (isOnboardingRoute) {
+      document.title = 'Complete Rider Setup — FairShare';
     } else if (isAppRoute) {
       document.title = 'FairShare — Live Bukit Jalil Stops';
     } else {
-      document.title = 'FairShare — APU Grab Ride Sharing';
+      document.title = 'FairShare — APU Ride Sharing (Grab, Bolt, AirAsia Move, Maxim)';
     }
-  }, [isLoginRoute, isSetupQrRoute, isAppRoute]);
+  }, [isLoginRoute, isOnboardingRoute, isAppRoute]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -249,39 +301,47 @@ export function App() {
 
     if (initializing) return;
 
+    if (locationState.pathname === '/setup-qr') {
+      navigate(user ? (requiresOnboarding ? '/onboarding' : '/app') : '/login', {
+        replace: true,
+      });
+      return;
+    }
+
     if (pendingJoinCode) {
       if (!user && !isLoginRoute) {
         navigate(`/login?join=${encodeURIComponent(pendingJoinCode)}`, { replace: true });
         return;
       }
-      if (user && needsPaymentQr && !isSetupQrRoute) {
-        navigate('/setup-qr', { replace: true });
+      if (user && requiresOnboarding && !isOnboardingRoute) {
+        navigate('/onboarding', { replace: true });
         return;
       }
-      if (user && !needsPaymentQr && !isAppRoute) {
+      if (user && !requiresOnboarding && !isAppRoute) {
         navigate('/app', { replace: true });
         return;
       }
     }
 
-    if ((isAppRoute || isSetupQrRoute) && !user) {
+    if ((isAppRoute || isOnboardingRoute) && !user) {
       navigate('/login', { replace: true });
-    } else if (isAppRoute && user && needsPaymentQr) {
-      navigate('/setup-qr', { replace: true });
-    } else if (isSetupQrRoute && user && !needsPaymentQr) {
+    } else if (isAppRoute && user && requiresOnboarding) {
+      navigate('/onboarding', { replace: true });
+    } else if (isOnboardingRoute && user && !requiresOnboarding) {
       navigate('/app', { replace: true });
-    } else if (!isHomeRoute && !isLoginRoute && !isSetupQrRoute && !isAppRoute) {
-      navigate(user ? (needsPaymentQr ? '/setup-qr' : '/app') : '/', { replace: true });
+    } else if (!isHomeRoute && !isLoginRoute && !isOnboardingRoute && !isAppRoute) {
+      navigate(user ? (requiresOnboarding ? '/onboarding' : '/app') : '/', { replace: true });
     }
   }, [
     isMobile,
     initializing,
+    locationState.pathname,
     pendingJoinCode,
     user,
-    needsPaymentQr,
+    requiresOnboarding,
     isHomeRoute,
     isLoginRoute,
-    isSetupQrRoute,
+    isOnboardingRoute,
     isAppRoute,
     navigate,
     showToast,
@@ -348,6 +408,159 @@ export function App() {
     [lobbies, activeLobbyId]
   );
 
+  // Track any state changes on active hosted rides (joins, status, ready/paid, booking edits)
+  useEffect(() => {
+    if (!user) return;
+    const prevSigs = lobbySignaturesRef.current;
+    const nextSigs: Record<string, string> = {};
+    const changedIds: string[] = [];
+
+    for (const l of lobbies) {
+      if (['completed', 'cancelled'].includes(l.status)) continue;
+      const sig = buildLobbyActivitySignature(l);
+      nextSigs[l.id] = sig;
+      if (prevSigs[l.id] !== undefined && prevSigs[l.id] !== sig) {
+        changedIds.push(l.id);
+      }
+    }
+    lobbySignaturesRef.current = nextSigs;
+
+    if (changedIds.length > 0) {
+      const now = Date.now();
+      setLobbyActivityMap((prev) => {
+        const next = { ...prev };
+        for (const id of changedIds) next[id] = now;
+        saveStoredLobbyActivity(next);
+        return next;
+      });
+    }
+  }, [lobbies, user]);
+
+  // Latest message timestamp for the currently open lobby also counts as ride activity
+  const latestActiveMsgMs = useMemo(() => {
+    if (!activeLobbyId || activeMessages.length === 0) return undefined;
+    return activeMessages.reduce((max, m) => {
+      const ts = new Date(m.createdAt).getTime();
+      return Number.isFinite(ts) ? Math.max(max, ts) : max;
+    }, 0);
+  }, [activeLobbyId, activeMessages]);
+
+  // Evaluate 15-minute inactivity across active rides hosted by the current user
+  const myHostedActiveLobbies = useMemo(() => {
+    if (!user) return [];
+    return lobbies.filter(
+      (l) => l.hostId === user.id && !['completed', 'cancelled'].includes(l.status)
+    );
+  }, [lobbies, user]);
+
+  // Tick every 5s normally, or every 1s when an extend prompt is actively counting down
+  const inactivityCheck = useMemo(() => {
+    let promptTarget: { lobby: RideLobby; remainingGraceMs: number } | null = null;
+    const expiredLobbies: RideLobby[] = [];
+
+    for (const lobby of myHostedActiveLobbies) {
+      const lastAct = getLobbyLastActivityMs(
+        lobby,
+        lobbyActivityMap[lobby.id],
+        lobby.id === activeLobbyId ? latestActiveMsgMs : undefined
+      );
+      const evalRes = evaluateLobbyInactivity(lastAct, inactivityTick);
+      if (evalRes.status === 'expired') {
+        expiredLobbies.push(lobby);
+      } else if (evalRes.status === 'prompt') {
+        if (!promptTarget || evalRes.remainingGraceMs < promptTarget.remainingGraceMs) {
+          promptTarget = { lobby, remainingGraceMs: evalRes.remainingGraceMs };
+        }
+      }
+    }
+    return { promptTarget, expiredLobbies };
+  }, [myHostedActiveLobbies, lobbyActivityMap, activeLobbyId, latestActiveMsgMs, inactivityTick]);
+
+  useEffect(() => {
+    if (myHostedActiveLobbies.length === 0) return;
+    const intervalMs = inactivityCheck.promptTarget ? 1000 : 5000;
+    const id = window.setInterval(() => setInactivityTick(Date.now()), intervalMs);
+    return () => window.clearInterval(id);
+  }, [myHostedActiveLobbies.length, Boolean(inactivityCheck.promptTarget)]);
+
+  // Auto-cancel rides whose 15m inactivity + 2m response window elapsed with no response
+  useEffect(() => {
+    if (!user || inactivityCheck.expiredLobbies.length === 0) return;
+
+    for (const lobby of inactivityCheck.expiredLobbies) {
+      if (autoCancellingIdsRef.current.has(lobby.id)) continue;
+      autoCancellingIdsRef.current.add(lobby.id);
+
+      void (async () => {
+        try {
+          await dataService.cancelLobby(
+            lobby.id,
+            user,
+            'Auto-cancelled after 15 mins with no ride update or response.'
+          );
+          if (activeLobbyId === lobby.id) {
+            closeLobby();
+          }
+          if (dismissedExtendId === lobby.id) {
+            setDismissedExtendId(null);
+          }
+          await refreshData();
+          showToast(`Ride #${lobby.shortCode} cancelled due to inactivity.`);
+        } catch {
+          autoCancellingIdsRef.current.delete(lobby.id);
+        }
+      })();
+    }
+  }, [inactivityCheck.expiredLobbies, user, activeLobbyId, dismissedExtendId, closeLobby, refreshData]);
+
+  const handleExtendPromptLobby = async () => {
+    const target = inactivityCheck.promptTarget?.lobby;
+    if (!user || !target) return;
+    setExtendBusy(true);
+    try {
+      await dataService.extendLobbyActivity(target.id, user);
+      const now = Date.now();
+      setLobbyActivityMap((prev) => {
+        const next = { ...prev, [target.id]: now };
+        saveStoredLobbyActivity(next);
+        return next;
+      });
+      setDismissedExtendId(null);
+      setInactivityTick(now);
+      await refreshData();
+      showToast(`Ride #${target.shortCode} extended for another 15 mins.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not extend ride.');
+    } finally {
+      setExtendBusy(false);
+    }
+  };
+
+  const handleCancelPromptLobby = async () => {
+    const target = inactivityCheck.promptTarget?.lobby;
+    if (!user || !target) return;
+    setExtendBusy(true);
+    autoCancellingIdsRef.current.add(target.id);
+    try {
+      await dataService.cancelLobby(
+        target.id,
+        user,
+        'Cancelled by host after 15 mins with no ride update.'
+      );
+      setDismissedExtendId(null);
+      if (activeLobbyId === target.id) {
+        closeLobby();
+      }
+      await refreshData();
+      showToast(`Ride #${target.shortCode} cancelled.`);
+    } catch (err) {
+      autoCancellingIdsRef.current.delete(target.id);
+      showToast(err instanceof Error ? err.message : 'Could not cancel ride.');
+    } finally {
+      setExtendBusy(false);
+    }
+  };
+
   // Handle ?join=CODE deep link once user & lobbies are ready
   useEffect(() => {
     if (!user || !pendingJoinCode || lobbies.length === 0) return;
@@ -378,7 +591,7 @@ export function App() {
       .then(async () => {
         await refreshData();
         setActiveLobbyId(match.id);
-        showToast(`Joined Grab ride #${code}!`);
+        showToast(`Joined ride #${code}!`);
       })
       .catch((err) => {
         showToast(err instanceof Error ? err.message : 'Could not join ride.');
@@ -418,6 +631,12 @@ export function App() {
   const handleCreateLobby = async (input: CreateLobbyInput) => {
     if (!user) return;
     const created = await dataService.createLobby(user, input);
+    const now = Date.now();
+    setLobbyActivityMap((prev) => {
+      const next = { ...prev, [created.id]: now };
+      saveStoredLobbyActivity(next);
+      return next;
+    });
     setSelectedStopId(input.stopId);
     setDirection(input.direction);
     await refreshData();
@@ -427,11 +646,36 @@ export function App() {
 
   const handleReportPulse = async (status: StopPulseStatus) => {
     if (!user) return;
+    const key = `${user.id}:${selectedStopId}:${direction}`;
+    const now = Date.now();
+    const existingUntil = pulseCooldowns[key] ?? 0;
+    const recentServerReport = reports.find(
+      (r) =>
+        r.userId === user.id &&
+        r.stopId === selectedStopId &&
+        r.direction === direction &&
+        now - new Date(r.createdAt).getTime() < PULSE_COOLDOWN_MS
+    );
+    const serverUntil = recentServerReport
+      ? new Date(recentServerReport.createdAt).getTime() + PULSE_COOLDOWN_MS
+      : 0;
+    const activeUntil = Math.max(existingUntil, serverUntil);
+
+    if (activeUntil > now) {
+      const minsLeft = Math.max(1, Math.ceil((activeUntil - now) / 60_000));
+      showToast(`You already shared an alert. Try again in ${minsLeft}m.`);
+      return;
+    }
+
     await dataService.reportStopPulse(user, selectedStopId, direction, status);
-    setPulseJustSent(true);
+    const expiresAt = Date.now() + PULSE_COOLDOWN_MS;
+    setPulseCooldowns((prev) => {
+      const next = { ...prev, [key]: expiresAt };
+      savePulseCooldowns(next);
+      return next;
+    });
     await refreshData();
-    showToast('Thanks! Bus status shared with APU students.');
-    setTimeout(() => setPulseJustSent(false), 12_000);
+    showToast('Thanks! Bus alert shared (expires in 10 mins).');
   };
 
   const handleSignOut = async () => {
@@ -521,27 +765,28 @@ export function App() {
           <AuthView
             initialMode={loginInitialMode}
             currentUser={user}
-            onContinueToApp={() => navigate(needsPaymentQr ? '/setup-qr' : '/app')}
+            onContinueToApp={() => navigate(requiresOnboarding ? '/onboarding' : '/app')}
             onNavigateHome={() => navigate('/')}
             onAuthenticated={(profile) => {
               setUser(profile);
-              if (!isPaymentQrImage(profile.paymentHandle)) {
-                navigate('/setup-qr');
-                showToast(`Welcome, ${profile.fullName.split(' ')[0]}! Upload your Payment QR to get started.`);
+              if (needsOnboarding(profile)) {
+                navigate('/onboarding');
+                showToast(`Welcome, ${profile.fullName.split(' ')[0]}! Complete your quick rider setup.`);
               } else {
                 navigate('/app');
-                showToast(`Welcome, ${profile.fullName.split(' ')[0]}!`);
+                showToast(`Welcome back, ${profile.fullName.split(' ')[0]}!`);
               }
             }}
             pendingJoinCode={pendingJoinCode}
           />
-        ) : needsPaymentQr || isSetupQrRoute ? (
-          <PaymentQrSetupView
+        ) : requiresOnboarding || isOnboardingRoute ? (
+          <OnboardingView
             profile={user}
+            onProfileUpdated={(updated) => setUser(updated)}
             onCompleted={(updated) => {
               setUser(updated);
               navigate('/app');
-              showToast('Payment QR saved! You’re ready to share rides.');
+              showToast('You’re verified and ready to share campus rides!');
             }}
             onSignOut={handleSignOut}
           />
@@ -570,10 +815,10 @@ export function App() {
           <>
             {/* Top App Header */}
             <header
-              className="fs-vt-app-header sticky top-0 z-20 px-4 py-3 border-b flex items-center justify-between backdrop-blur-md"
+              className="fs-vt-app-header sticky top-0 z-20 px-4 py-3 border-b flex items-center justify-between backdrop-blur-xl"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
-                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 82%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--border-subtle) 65%, transparent)',
               }}
             >
               <a
@@ -586,7 +831,7 @@ export function App() {
                   size="sm"
                   subtitle={
                     tab === 'stops'
-                      ? 'APU Grab Pool'
+                      ? 'APU Ride Pool'
                       : tab === 'rides'
                         ? 'My Shared Trips'
                         : 'Student Pass'
@@ -597,21 +842,23 @@ export function App() {
               <button
                 type="button"
                 onClick={() => switchTab('profile')}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-full border cursor-pointer"
+                className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-full border cursor-pointer transition-transform active:scale-[0.97] fs-focus-ring"
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
+                  backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-primary)',
+                  boxShadow: '0 2px 8px -4px rgba(15, 31, 24, 0.12)',
                 }}
               >
-                <span className="text-[11px] font-mono-num font-extrabold">
+                <RiderAvatar
+                  fullName={user.fullName}
+                  size="sm"
+                  isHost
+                  className="!w-6 !h-6 !text-[10px]"
+                />
+                <span className="text-[11px] font-mono-num font-bold tracking-tight">
                   {user.tpNumber}
                 </span>
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: 'var(--brand)' }}
-                  aria-hidden="true"
-                />
               </button>
             </header>
 
@@ -624,6 +871,8 @@ export function App() {
                   reports={reports}
                   selectedStopId={selectedStopId}
                   direction={direction}
+                  customSpot={customSpot}
+                  onChangeCustomSpot={setCustomSpot}
                   onSelectStop={setSelectedStopId}
                   onChangeDirection={setDirection}
                   onJoinLobby={handleJoinLobby}
@@ -633,7 +882,9 @@ export function App() {
                   onReportPulse={handleReportPulse}
                   onRefresh={() => void refreshData()}
                   joiningId={joiningId}
-                  pulseJustSent={pulseJustSent}
+                  pulseCooldownUntil={
+                    pulseCooldowns[`${user.id}:${selectedStopId}:${direction}`] ?? null
+                  }
                 />
               )}
 
@@ -661,56 +912,55 @@ export function App() {
               )}
             </main>
 
-            {/* Mobile Bottom Navigation */}
-            <nav
-              aria-label="Primary navigation"
-              className="fs-vt-app-nav fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] border-t px-4 pt-2 pb-safe z-30 backdrop-blur-md"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
-                borderColor: 'var(--border-subtle)',
-              }}
-            >
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { id: 'stops', label: 'Bus Stops', Icon: Compass },
-                    { id: 'rides', label: 'My Rides', Icon: Ticket, badge: myActiveCount },
-                    { id: 'profile', label: 'Profile', Icon: User },
-                  ] as const
-                ).map(({ id, label, Icon, ...rest }) => {
-                  const active = tab === id;
-                  const badge = 'badge' in rest ? rest.badge : 0;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => switchTab(id)}
-                      aria-current={active ? 'page' : undefined}
-                      className="py-1.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 relative cursor-pointer"
-                      style={{
-                        color: active ? 'var(--brand)' : 'var(--text-muted)',
-                      }}
-                    >
-                      <div className="relative">
-                        <Icon className="w-5 h-5" />
-                        {badge > 0 && (
-                          <span
-                            className="absolute -top-1 -right-2 min-w-4 h-4 px-1 rounded-full text-[10px] font-black font-mono-num flex items-center justify-center"
-                            style={{
-                              backgroundColor: 'var(--brand)',
-                              color: 'var(--brand-text)',
-                            }}
-                          >
-                            {badge}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] font-bold">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </nav>
+            {/* Floating Frosted Bottom Navigation Dock */}
+            <div className="fs-vt-app-nav fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] px-4 pb-safe pt-2 z-30 pointer-events-none">
+              <nav
+                aria-label="Primary navigation"
+                className="fs-floating-dock pointer-events-auto rounded-[1.5rem] p-1.5"
+              >
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'stops', label: 'Stops', Icon: Compass },
+                      { id: 'rides', label: 'My Rides', Icon: Ticket, badge: myActiveCount },
+                      { id: 'profile', label: 'Profile', Icon: User },
+                    ] as const
+                  ).map(({ id, label, Icon, ...rest }) => {
+                    const active = tab === id;
+                    const badge = 'badge' in rest ? rest.badge : 0;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => switchTab(id)}
+                        aria-current={active ? 'page' : undefined}
+                        className="py-2 rounded-[1.15rem] flex flex-col items-center justify-center gap-0.5 relative cursor-pointer border-0 transition-all fs-focus-ring"
+                        style={{
+                          backgroundColor: active ? 'var(--brand-soft)' : 'transparent',
+                          color: active ? 'var(--brand)' : 'var(--text-muted)',
+                        }}
+                      >
+                        <div className="relative">
+                          <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.4 : 2} />
+                          {badge > 0 && (
+                            <span
+                              className="absolute -top-1.5 -right-2.5 min-w-4 h-4 px-1 rounded-full text-[10px] font-black font-mono-num flex items-center justify-center shadow-sm"
+                              style={{
+                                backgroundColor: 'var(--brand)',
+                                color: 'var(--brand-text)',
+                              }}
+                            >
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-bold tracking-tight">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </nav>
+            </div>
 
             {/* Native <dialog> Modals */}
             <CreateRideModal
@@ -719,6 +969,8 @@ export function App() {
               currentUser={user}
               defaultStopId={selectedStopId}
               defaultDirection={direction}
+              customSpot={customSpot}
+              onChangeCustomSpot={setCustomSpot}
               onCreate={handleCreateLobby}
             />
 
@@ -729,6 +981,45 @@ export function App() {
             />
           </>
         )}
+
+        {/* Sticky amber reminder pill if host closed the extend prompt while countdown is still running */}
+        {inactivityCheck.promptTarget &&
+          dismissedExtendId === inactivityCheck.promptTarget.lobby.id && (
+            <button
+              type="button"
+              onClick={() => setDismissedExtendId(null)}
+              className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 px-3.5 py-2 rounded-full text-xs font-extrabold shadow-lg border flex items-center gap-2 cursor-pointer fs-focus-ring"
+              style={{
+                backgroundColor: 'var(--amber-soft)',
+                color: 'var(--amber)',
+                borderColor: 'color-mix(in srgb, var(--amber) 35%, transparent)',
+              }}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                #{inactivityCheck.promptTarget.lobby.shortCode} cancelling in{' '}
+                {formatCountdownMmSs(inactivityCheck.promptTarget.remainingGraceMs)} · Tap to extend
+              </span>
+            </button>
+          )}
+
+        {/* 15-minute inactivity extend / auto-cancel prompt */}
+        <ExtendRideModal
+          lobby={inactivityCheck.promptTarget?.lobby ?? null}
+          open={
+            Boolean(inactivityCheck.promptTarget) &&
+            dismissedExtendId !== inactivityCheck.promptTarget?.lobby.id
+          }
+          remainingGraceMs={inactivityCheck.promptTarget?.remainingGraceMs ?? 0}
+          busy={extendBusy}
+          onExtend={() => void handleExtendPromptLobby()}
+          onCancelRide={() => void handleCancelPromptLobby()}
+          onDismiss={() => {
+            if (inactivityCheck.promptTarget) {
+              setDismissedExtendId(inactivityCheck.promptTarget.lobby.id);
+            }
+          }}
+        />
       </div>
     </div>
   );
