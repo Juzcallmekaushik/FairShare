@@ -1,7 +1,8 @@
 import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
 import type { Direction, RideLobby, StudentProfile } from '../types';
 
-export const PROXIMITY_RADIUS_METERS = 200;
+export const PROXIMITY_RADIUS_METERS = 250;
+export const STOP_DWELL_MS = 3 * 60_000; // Must stay at the stop for >3 minutes before notifying
 export const STOP_ALERT_COOLDOWN_MS = 45 * 60_000; // 45 minutes per stop
 
 const ENABLED_STORAGE_KEY = 'fairshare_stop_alerts_enabled_v1';

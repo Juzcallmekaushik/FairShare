@@ -367,13 +367,13 @@ export function StopFeedView({
             <div className="min-w-0">
               <div className="text-[11.5px] font-extrabold truncate leading-tight">
                 {stopAlertsEnabled
-                  ? 'Bus-stop alerts active (200m)'
+                  ? 'Bus-stop alerts active (3m+ wait)'
                   : 'Remind me at the bus stop'}
               </div>
               <div className="text-[10.5px] truncate leading-tight mt-0.5" style={{ color: 'var(--text-muted)' }}>
                 {stopAlertsEnabled
-                  ? 'Auto-nudge when you reach any APU stop'
-                  : 'Get a “Queue too long?” nudge to join or start'}
+                  ? 'Sends a phone notification if you wait >3 mins'
+                  : 'Phone notification if you wait >3 mins at a stop'}
               </div>
             </div>
           </div>

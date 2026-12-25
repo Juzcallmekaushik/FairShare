@@ -218,7 +218,7 @@ export function ProfileView({
                 <h2 className="text-sm font-extrabold m-0">Bus Stop Arrival Alerts</h2>
               </div>
               <p className="text-[11px] m-0 mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                Automatically nudges you within 200m of any APU bus stop so you never forget FairShare when the queue is long.
+                Sends a phone notification if you stay at any bus stop for more than 3 minutes so you never forget FairShare.
               </p>
             </div>
 
@@ -270,7 +270,7 @@ export function ProfileView({
             >
               <MapPin className="w-3 h-3" aria-hidden="true" />
               {locationAlertStatus === 'watching'
-                ? 'GPS Active · 200m'
+                ? 'GPS Active · 3m dwell'
                 : locationAlertStatus === 'denied'
                   ? 'Location Blocked'
                   : 'GPS Paused'}

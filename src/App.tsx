@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Bell, Clock, Compass, MapPin, Ticket, User, X } from 'lucide-react';
+import { Clock, Compass, Ticket, User } from 'lucide-react';
 import { AuthView } from './components/AuthView';
 import { BrandMark } from './components/BrandMark';
 import { CreateRideModal } from './components/CreateRideModal';
@@ -33,6 +33,7 @@ import {
   loadStopAlertsEnabled,
   markStopAlertNotified,
   saveStopAlertsEnabled,
+  STOP_DWELL_MS,
   type BrowserNotificationPermission,
   type BusStopAlertPayload,
   type NearbyStopMatch,
@@ -185,7 +186,7 @@ export function App() {
     return null;
   });
 
-  // Bus Stop Proximity Alerts (geofence + PWA notifications)
+  // Bus Stop Proximity Alerts (geofence + phone OS notifications after >3 min dwell)
   const [stopAlertsEnabled, setStopAlertsEnabled] = useState<boolean>(() =>
     loadStopAlertsEnabled()
   );
@@ -194,7 +195,12 @@ export function App() {
   const [locationAlertStatus, setLocationAlertStatus] = useState<
     'idle' | 'watching' | 'denied' | 'unsupported'
   >('idle');
-  const [nearbyStopAlert, setNearbyStopAlert] = useState<BusStopAlertPayload | null>(null);
+  const stopDwellRef = useRef<{
+    stopKey: string;
+    match: NearbyStopMatch;
+    enteredAt: number;
+    timerId: number | null;
+  } | null>(null);
 
   const [theme, setTheme] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemePreference | null;
@@ -857,7 +863,6 @@ export function App() {
 
   const handleBusStopAlertAction = useCallback(
     async (alert: BusStopAlertPayload) => {
-      setNearbyStopAlert(null);
       setSelectedStopId(alert.stopId);
       setDirection(alert.direction);
 
@@ -894,6 +899,13 @@ export function App() {
     [openLobby, refreshData, showToast]
   );
 
+  const clearStopDwell = useCallback(() => {
+    if (stopDwellRef.current?.timerId !== null && stopDwellRef.current?.timerId !== undefined) {
+      window.clearTimeout(stopDwellRef.current.timerId);
+    }
+    stopDwellRef.current = null;
+  }, []);
+
   const triggerBusStopAlert = useCallback(
     async (match: NearbyStopMatch, options?: { bypassCooldown?: boolean }) => {
       const currentUser = userRef.current;
@@ -907,18 +919,63 @@ export function App() {
       }
 
       const payload = buildBusStopAlert(match, lobbiesRef.current, currentUser);
-      setNearbyStopAlert(payload);
-      await dispatchBusStopNotification(payload, () => {
+      const delivered = await dispatchBusStopNotification(payload, () => {
         void handleBusStopAlertAction(payload);
       });
-      return payload;
+      return { payload, delivered };
     },
     [handleBusStopAlertAction]
+  );
+
+  // Track dwell at a detected bus stop; only fire phone OS notification after >3 minutes there
+  const handleGeofencePosition = useCallback(
+    (lat: number, lng: number) => {
+      const match = findNearestBusStop(lat, lng);
+      if (!match) {
+        clearStopDwell();
+        return;
+      }
+
+      const stopKey = `${match.stopId}:${match.direction}`;
+      if (myActiveCountRef.current > 0 || isStopAlertOnCooldown(stopKey)) {
+        clearStopDwell();
+        return;
+      }
+
+      const existing = stopDwellRef.current;
+      if (existing && existing.stopKey === stopKey) {
+        existing.match = match;
+        if (Date.now() - existing.enteredAt >= STOP_DWELL_MS) {
+          clearStopDwell();
+          void triggerBusStopAlert(match);
+        }
+        return;
+      }
+
+      clearStopDwell();
+      const enteredAt = Date.now();
+      const timerId = window.setTimeout(() => {
+        const cur = stopDwellRef.current;
+        if (!cur || cur.stopKey !== stopKey) return;
+        const latestMatch = cur.match;
+        clearStopDwell();
+        void triggerBusStopAlert(latestMatch);
+      }, STOP_DWELL_MS);
+
+      stopDwellRef.current = {
+        stopKey,
+        match,
+        enteredAt,
+        timerId,
+      };
+    },
+    [clearStopDwell, triggerBusStopAlert]
   );
 
   // Continuous geolocation watcher when Bus Stop Proximity Alerts are enabled
   useEffect(() => {
     if (!isMobile || !user || requiresOnboarding || !stopAlertsEnabled) {
+      clearStopDwell();
       setLocationAlertStatus('idle');
       return;
     }
@@ -931,10 +988,7 @@ export function App() {
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         setLocationAlertStatus('watching');
-        const match = findNearestBusStop(pos.coords.latitude, pos.coords.longitude);
-        if (match) {
-          void triggerBusStopAlert(match);
-        }
+        handleGeofencePosition(pos.coords.latitude, pos.coords.longitude);
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
@@ -942,7 +996,7 @@ export function App() {
         }
       },
       {
-        enableHighAccuracy: false,
+        enableHighAccuracy: true,
         maximumAge: 30_000,
         timeout: 15_000,
       }
@@ -950,15 +1004,16 @@ export function App() {
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
+      clearStopDwell();
     };
-  }, [isMobile, user, requiresOnboarding, stopAlertsEnabled, triggerBusStopAlert]);
+  }, [isMobile, user, requiresOnboarding, stopAlertsEnabled, handleGeofencePosition, clearStopDwell]);
 
   const handleToggleStopAlerts = useCallback(
     async (nextEnabled: boolean) => {
       if (!nextEnabled) {
         saveStopAlertsEnabled(false);
         setStopAlertsEnabled(false);
-        setNearbyStopAlert(null);
+        clearStopDwell();
         showToast('Bus stop arrival alerts turned off.');
         return;
       }
@@ -977,15 +1032,12 @@ export function App() {
       saveStopAlertsEnabled(true);
       setStopAlertsEnabled(true);
 
-      // Prompt browser location immediately on user gesture and check if already at a stop
+      // Prompt browser location immediately on user gesture and begin 3-min dwell timer if at a stop
       if ('geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             setLocationAlertStatus('watching');
-            const match = findNearestBusStop(pos.coords.latitude, pos.coords.longitude);
-            if (match) {
-              void triggerBusStopAlert(match);
-            }
+            handleGeofencePosition(pos.coords.latitude, pos.coords.longitude);
           },
           (err) => {
             if (err.code === err.PERMISSION_DENIED) {
@@ -993,17 +1045,17 @@ export function App() {
               showToast('Location permission blocked — enable it in browser settings for stop alerts.');
             }
           },
-          { enableHighAccuracy: false, timeout: 10_000, maximumAge: 30_000 }
+          { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }
         );
       }
 
       if (perm === 'denied') {
-        showToast('Stop alerts enabled (in-app only — unblock Notifications in settings for tray alerts).');
+        showToast('Notifications are blocked — allow Notifications in browser settings for phone alerts.');
       } else {
-        showToast('Bus stop arrival alerts enabled! We’ll ping you when you reach a stop.');
+        showToast('Bus stop alerts on! You’ll get a phone notification after 3 mins at a stop.');
       }
     },
-    [showToast, triggerBusStopAlert]
+    [showToast, clearStopDwell, handleGeofencePosition]
   );
 
   const handleTestStopAlert = useCallback(
@@ -1018,18 +1070,17 @@ export function App() {
       const stop = getStopById(targetStopId);
 
       // Request notification permission if not yet decided so test fires a real OS notification
-      if ('Notification' in window && Notification.permission === 'default') {
+      let perm = getNotificationPermissionState();
+      if (perm === 'default' && 'Notification' in window) {
         try {
-          const perm = await Notification.requestPermission();
-          setNotificationPermission(perm);
+          perm = await Notification.requestPermission();
         } catch {
-          // Ignore permission prompt errors
+          perm = getNotificationPermissionState();
         }
-      } else {
-        setNotificationPermission(getNotificationPermissionState());
       }
+      setNotificationPermission(perm);
 
-      const payload = await triggerBusStopAlert(
+      const res = await triggerBusStopAlert(
         {
           stopId: stop.id,
           stopName: stop.shortName,
@@ -1040,12 +1091,10 @@ export function App() {
         { bypassCooldown: true }
       );
 
-      if (payload) {
-        showToast(
-          payload.hasOpenLobby
-            ? `Test alert sent for ${stop.shortName} (open lobby found!)`
-            : `Test alert sent for ${stop.shortName} (start-lobby prompt!)`
-        );
+      if (!res || res.delivered === 'in_app_only') {
+        showToast('Allow browser Notifications (or install PWA to Home Screen) to receive phone alerts.');
+      } else {
+        showToast(`Phone notification sent for ${stop.shortName}!`);
       }
     },
     [selectedStopId, direction, triggerBusStopAlert, showToast]
@@ -1098,87 +1147,6 @@ export function App() {
       >
         {/* Global Toast */}
         {globalToast}
-
-        {/* Interactive Bus Stop Proximity Notification Banner */}
-        {nearbyStopAlert && user && !requiresOnboarding && (
-          <div
-            role="alert"
-            aria-live="assertive"
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(calc(100vw-1.5rem),416px)] rounded-3xl p-4 border shadow-2xl space-y-3"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'color-mix(in srgb, var(--brand) 45%, transparent)',
-              boxShadow: '0 20px 45px -16px rgba(6, 78, 59, 0.35)',
-            }}
-          >
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div
-                  className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 mt-0.5"
-                  style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-                >
-                  <Bell className="w-4 h-4" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <div
-                    className="text-[10.5px] font-extrabold uppercase tracking-wider flex items-center gap-1"
-                    style={{ color: 'var(--brand)' }}
-                  >
-                    <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{nearbyStopAlert.stopName}</span>
-                    {nearbyStopAlert.distanceMeters !== undefined && (
-                      <span className="font-mono-num opacity-80">
-                        · {nearbyStopAlert.distanceMeters}m
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs font-extrabold mt-0.5 leading-snug">
-                    {nearbyStopAlert.body}
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setNearbyStopAlert(null)}
-                aria-label="Dismiss bus stop alert"
-                className="w-7 h-7 rounded-full flex items-center justify-center border-0 cursor-pointer shrink-0 fs-focus-ring"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleBusStopAlertAction(nearbyStopAlert)}
-                className="flex-1 py-2.5 px-3.5 rounded-2xl text-xs font-extrabold border-0 cursor-pointer transition-transform active:scale-[0.98] fs-focus-ring"
-                style={{
-                  backgroundColor: 'var(--brand)',
-                  color: 'var(--brand-text)',
-                }}
-              >
-                {nearbyStopAlert.ctaLabel}
-              </button>
-              <button
-                type="button"
-                onClick={() => setNearbyStopAlert(null)}
-                className="py-2.5 px-3.5 rounded-2xl text-xs font-bold border cursor-pointer fs-focus-ring"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                Later
-              </button>
-            </div>
-          </div>
-        )}
 
         {initializing ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
