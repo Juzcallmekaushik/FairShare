@@ -70,7 +70,6 @@ interface StopFeedViewProps {
   pulseCooldownUntil: number | null;
   stopAlertsEnabled?: boolean;
   onEnableStopAlerts?: () => void;
-  onTestStopAlert?: () => void;
 }
 
 const STOP_REPORT_TIMEOUT_MS = 10 * 60_000;
@@ -97,7 +96,6 @@ export function StopFeedView({
   pulseCooldownUntil,
   stopAlertsEnabled = false,
   onEnableStopAlerts,
-  onTestStopAlert,
 }: StopFeedViewProps) {
   const [filter, setFilter] = useState<'all' | 'open' | 'ladies'>('all');
   const [showSchedule, setShowSchedule] = useState(false);
@@ -341,17 +339,13 @@ export function StopFeedView({
         </button>
       </div>
 
-      {/* Bus Stop Proximity Notification Banner (1-tap opt-in or quick test) */}
-      {(onEnableStopAlerts || onTestStopAlert) && (
+      {/* Bus Stop Proximity Notification Banner (disappears once enabled; manageable in Profile) */}
+      {!stopAlertsEnabled && onEnableStopAlerts && (
         <section
           className="rounded-2xl px-3 py-2 border flex items-center justify-between gap-2.5"
           style={{
-            backgroundColor: stopAlertsEnabled
-              ? 'color-mix(in srgb, var(--brand-soft) 45%, var(--bg-surface))'
-              : 'var(--bg-surface)',
-            borderColor: stopAlertsEnabled
-              ? 'color-mix(in srgb, var(--brand) 30%, transparent)'
-              : 'var(--border-subtle)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
           }}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -366,48 +360,25 @@ export function StopFeedView({
             </div>
             <div className="min-w-0">
               <div className="text-[11.5px] font-extrabold truncate leading-tight">
-                {stopAlertsEnabled
-                  ? 'Bus-stop alerts active (3m+ wait)'
-                  : 'Remind me at the bus stop'}
+                Remind me at the bus stop
               </div>
               <div className="text-[10.5px] truncate leading-tight mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {stopAlertsEnabled
-                  ? 'Sends a phone notification if you wait >3 mins'
-                  : 'Phone notification if you wait >3 mins at a stop'}
+                Phone notification if you wait &gt;3 mins at a stop
               </div>
             </div>
           </div>
 
-          {stopAlertsEnabled ? (
-            onTestStopAlert && (
-              <button
-                type="button"
-                onClick={onTestStopAlert}
-                className="shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border cursor-pointer fs-focus-ring"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'color-mix(in srgb, var(--brand) 35%, transparent)',
-                  color: 'var(--brand)',
-                }}
-              >
-                Test Alert
-              </button>
-            )
-          ) : (
-            onEnableStopAlerts && (
-              <button
-                type="button"
-                onClick={onEnableStopAlerts}
-                className="shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border-0 cursor-pointer fs-focus-ring"
-                style={{
-                  backgroundColor: 'var(--brand)',
-                  color: 'var(--brand-text)',
-                }}
-              >
-                Turn On
-              </button>
-            )
-          )}
+          <button
+            type="button"
+            onClick={onEnableStopAlerts}
+            className="shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border-0 cursor-pointer fs-focus-ring"
+            style={{
+              backgroundColor: 'var(--brand)',
+              color: 'var(--brand-text)',
+            }}
+          >
+            Turn On
+          </button>
         </section>
       )}
 

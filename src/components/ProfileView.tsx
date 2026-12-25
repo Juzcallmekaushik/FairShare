@@ -1,9 +1,13 @@
-import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Award,
+  BadgeCheck,
   Bell,
   CheckCircle2,
   ImagePlus,
+  Leaf,
   Loader2,
   Lock,
   LogOut,
@@ -15,7 +19,6 @@ import {
   ShieldCheck,
   Sun,
   Monitor,
-  UserCheck,
   Wallet,
 } from 'lucide-react';
 import { dataService } from '../lib/dataService';
@@ -46,7 +49,6 @@ interface ProfileViewProps {
   notificationPermission?: BrowserNotificationPermission;
   locationAlertStatus?: 'idle' | 'watching' | 'denied' | 'unsupported';
   onToggleStopAlerts?: (nextEnabled: boolean) => void;
-  onTestStopAlert?: () => void;
 }
 
 export function ProfileView({
@@ -59,7 +61,6 @@ export function ProfileView({
   notificationPermission = 'default',
   locationAlertStatus = 'idle',
   onToggleStopAlerts,
-  onTestStopAlert,
 }: ProfileViewProps) {
   const [fullName, setFullName] = useState(profile.fullName);
   const [phoneNumber, setPhoneNumber] = useState(profile.phoneNumber);
@@ -70,8 +71,53 @@ export function ProfileView({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const qrInputId = useId();
+  const selfiePopoverId = useId();
+  const tierPopoverId = useId();
+  const selfiePopoverRef = useRef<HTMLDivElement>(null);
+  const tierPopoverRef = useRef<HTMLDivElement>(null);
   const hasSelfieBadge = isProfilePhotoImage(profile.avatarUrl);
   const reliability = getRiderReliability(profile);
+
+  const positionPopoverFallback = (
+    triggerEl: HTMLButtonElement,
+    popoverEl: HTMLDivElement | null
+  ) => {
+    if (!popoverEl) return;
+    const supportsAnchorArea =
+      typeof CSS !== 'undefined' &&
+      CSS.supports?.('anchor-name', '--fs-a') &&
+      CSS.supports?.('position-area', 'block-end span-all');
+    if (supportsAnchorArea) return;
+
+    const rect = triggerEl.getBoundingClientRect();
+    const popWidth = Math.min(236, window.innerWidth - 32);
+    const left = Math.max(
+      16,
+      Math.min(rect.left + rect.width / 2 - popWidth / 2, window.innerWidth - popWidth - 16)
+    );
+    popoverEl.style.top = `${Math.round(rect.bottom + 8)}px`;
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.right = 'auto';
+    popoverEl.style.bottom = 'auto';
+  };
+
+  const TierIcon =
+    reliability.tone === 'danger'
+      ? AlertCircle
+      : reliability.tone === 'amber'
+        ? AlertTriangle
+        : reliability.tone === 'brand'
+          ? Award
+          : Leaf;
+
+  const tierIconColor =
+    reliability.tone === 'danger'
+      ? '#fda4af'
+      : reliability.tone === 'amber'
+        ? '#fcd34d'
+        : reliability.tone === 'brand'
+          ? '#fde68a'
+          : '#86efac';
 
   const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -128,15 +174,21 @@ export function ProfileView({
   return (
     <div className="px-4 pt-3 pb-28 space-y-4">
       {/* Verified APU Student Pass Card */}
-      <section
-        className="rounded-3xl p-5 text-white relative overflow-hidden"
-        style={{
-          background: 'linear-gradient(135deg, #059669 0%, #047857 55%, #064e3b 100%)',
-        }}
-      >
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <span className="w-7 h-7 rounded-lg bg-white p-1 flex items-center justify-center shadow-sm shrink-0">
+      <section className="fs-profile-pass rounded-3xl text-white relative overflow-hidden">
+        {/* Subtle decorative pass watermark arc */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-10 -top-10 w-40 h-40 rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0) 70%)',
+          }}
+        />
+
+        {/* Pass Header */}
+        <div className="relative flex items-center justify-between gap-2 pb-3.5 mb-3.5 border-b border-white/12 flex-nowrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="fs-pass-logo rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0">
               <img
                 src="/logo.png?v=3"
                 alt=""
@@ -146,56 +198,151 @@ export function ProfileView({
                 aria-hidden="true"
               />
             </span>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/15">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Verified APU Student
+            <span className="fs-pass-verified inline-flex items-center gap-1 font-extrabold uppercase tracking-[0.08em] text-emerald-50">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-200" aria-hidden="true" />
+              APU Student Pass
             </span>
           </div>
-          <span className="font-mono-num text-xs font-extrabold tracking-wider bg-black/20 px-2.5 py-1 rounded-lg">
+          <span className="fs-pass-tp font-mono-num font-extrabold tracking-wider bg-black/25 border border-white/15 rounded-full shrink-0 text-white">
             {profile.tpNumber}
           </span>
         </div>
 
-        <div className="flex items-center gap-3.5">
+        {/* Student Identity */}
+        <div className="relative flex items-center gap-3.5">
           <RiderAvatar
             fullName={profile.fullName}
             size="lg"
             variant="inverse"
-            className="ring-2 ring-white/30"
+            className="fs-pass-avatar ring-1 ring-white/30 shadow-inner"
           />
-          <div className="min-w-0">
-            <h1 className="text-lg font-extrabold m-0 truncate">{profile.fullName}</h1>
-            <p className="text-xs opacity-85 m-0 truncate">{profile.email}</p>
-            <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
-              {hasSelfieBadge && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/18 text-white">
-                  <UserCheck className="w-3 h-3" aria-hidden="true" />
-                  Selfie Verified
-                </span>
-              )}
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/20 text-emerald-100">
-                {reliability.label}
-              </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className="fs-pass-name font-extrabold tracking-tight m-0 truncate leading-tight">
+                {profile.fullName}
+              </h1>
+              <div className="flex items-center gap-1 shrink-0">
+                {hasSelfieBadge && (
+                  <>
+                    <button
+                      type="button"
+                      popoverTarget={selfiePopoverId}
+                      onClick={(e) =>
+                        positionPopoverFallback(e.currentTarget, selfiePopoverRef.current)
+                      }
+                      aria-label="Selfie Verified badge info"
+                      className="fs-pass-icon-badge border flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-90 fs-focus-ring"
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                        borderColor: 'rgba(255, 255, 255, 0.22)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      <BadgeCheck className="w-[11px] h-[11px]" strokeWidth={2.3} aria-hidden="true" />
+                    </button>
+                    <div
+                      ref={selfiePopoverRef}
+                      id={selfiePopoverId}
+                      popover="auto"
+                      className="fs-badge-popover"
+                    >
+                      <div className="flex items-start gap-2">
+                        <span
+                          className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
+                          style={{
+                            backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                            borderColor: 'rgba(110, 231, 183, 0.3)',
+                            color: '#6ee7b7',
+                          }}
+                        >
+                          <BadgeCheck className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-extrabold leading-tight text-white">
+                            Selfie Verified
+                          </div>
+                          <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
+                            One-time live face check passed to verify you’re a real APU student. Photo is never stored.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  popoverTarget={tierPopoverId}
+                  onClick={(e) =>
+                    positionPopoverFallback(e.currentTarget, tierPopoverRef.current)
+                  }
+                  aria-label={`${reliability.label} badge info`}
+                  className="fs-pass-icon-badge border flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-90 fs-focus-ring"
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                    borderColor: 'rgba(255, 255, 255, 0.22)',
+                    color: tierIconColor,
+                  }}
+                >
+                  <TierIcon className="w-[11px] h-[11px]" strokeWidth={2.3} aria-hidden="true" />
+                </button>
+                <div
+                  ref={tierPopoverRef}
+                  id={tierPopoverId}
+                  popover="auto"
+                  className="fs-badge-popover"
+                >
+                  <div className="flex items-start gap-2">
+                    <span
+                      className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                        borderColor: 'rgba(255, 255, 255, 0.16)',
+                        color: tierIconColor,
+                      }}
+                    >
+                      <TierIcon className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-extrabold leading-tight text-white">
+                        {reliability.label}
+                      </div>
+                      <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
+                        {reliability.detail}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
+            <p className="fs-pass-email text-emerald-100/80 m-0 truncate mt-1">
+              {profile.email}
+            </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 mt-5">
-          <div className="rounded-2xl p-2.5 bg-white/12">
-            <div className="text-[10.5px] opacity-80 font-semibold">Saved</div>
-            <div className="text-lg font-black font-mono-num mt-0.5">
+        {/* Unified Frosted Glass Metrics Bar */}
+        <div className="fs-pass-stats relative rounded-2xl bg-black/20 border border-white/12 grid grid-cols-3 divide-x divide-white/12 overflow-hidden">
+          <div className="fs-pass-stat text-center">
+            <div className="fs-pass-stat-label uppercase tracking-wider text-emerald-100/70 font-bold">
+              Saved
+            </div>
+            <div className="fs-pass-stat-value font-black font-mono-num mt-0.5 leading-tight text-white">
               {formatRm(profile.totalSavedRm)}
             </div>
           </div>
-          <div className="rounded-2xl p-2.5 bg-white/12">
-            <div className="text-[10.5px] opacity-80 font-semibold">Trips</div>
-            <div className="text-lg font-black font-mono-num mt-0.5">
+          <div className="fs-pass-stat text-center">
+            <div className="fs-pass-stat-label uppercase tracking-wider text-emerald-100/70 font-bold">
+              Trips
+            </div>
+            <div className="fs-pass-stat-value font-black font-mono-num mt-0.5 leading-tight text-white">
               {profile.ridesCompleted}
             </div>
           </div>
-          <div className="rounded-2xl p-2.5 bg-white/12">
-            <div className="text-[10.5px] opacity-80 font-semibold">Late / Unpaid</div>
-            <div className="text-lg font-black font-mono-num mt-0.5">
+          <div className="fs-pass-stat text-center">
+            <div className="fs-pass-stat-label uppercase tracking-wider text-emerald-100/70 font-bold">
+              Late / Unpaid
+            </div>
+            <div className="fs-pass-stat-value font-black font-mono-num mt-0.5 leading-tight text-white">
               {profile.lateCancels ?? 0} / {profile.unpaidFlags ?? 0}
             </div>
           </div>
@@ -205,20 +352,22 @@ export function ProfileView({
       {/* Bus Stop Arrival Alerts Card */}
       {onToggleStopAlerts && (
         <section
-          className="rounded-3xl p-4 border space-y-3"
+          className="fs-profile-card rounded-3xl p-4 border space-y-3"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <Bell className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-                <h2 className="text-sm font-extrabold m-0">Bus Stop Arrival Alerts</h2>
+                <h2 className="fs-card-heading font-extrabold m-0 truncate">
+                  Bus Stop Arrival Alerts
+                </h2>
               </div>
               <p className="text-[11px] m-0 mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                Sends a phone notification if you stay at any bus stop for more than 3 minutes so you never forget FairShare.
+                Sends a phone notification if you wait &gt;3 mins at a bus stop, with a follow-up every 10 mins if you’re still stuck waiting.
               </p>
             </div>
 
@@ -238,9 +387,9 @@ export function ProfileView({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] font-bold">
+          <div className="grid grid-cols-2 gap-1.5 font-bold">
             <span
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full"
+              className="fs-status-pill inline-flex items-center justify-center gap-1 rounded-full min-w-0"
               style={
                 notificationPermission === 'granted'
                   ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
@@ -249,17 +398,19 @@ export function ProfileView({
                     : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
               }
             >
-              <Bell className="w-3 h-3" aria-hidden="true" />
-              {notificationPermission === 'granted'
-                ? 'Notifications Allowed'
-                : notificationPermission === 'denied'
-                  ? 'Notifications Blocked'
-                  : notificationPermission === 'unsupported'
-                    ? 'In-App Alerts Only'
-                    : 'Notifications Not Set'}
+              <Bell className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {notificationPermission === 'granted'
+                  ? 'Notifications Allowed'
+                  : notificationPermission === 'denied'
+                    ? 'Notifications Blocked'
+                    : notificationPermission === 'unsupported'
+                      ? 'In-App Alerts Only'
+                      : 'Notifications Not Set'}
+              </span>
             </span>
             <span
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full"
+              className="fs-status-pill inline-flex items-center justify-center gap-1 rounded-full min-w-0"
               style={
                 locationAlertStatus === 'watching'
                   ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
@@ -268,37 +419,23 @@ export function ProfileView({
                     : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
               }
             >
-              <MapPin className="w-3 h-3" aria-hidden="true" />
-              {locationAlertStatus === 'watching'
-                ? 'GPS Active · 3m dwell'
-                : locationAlertStatus === 'denied'
-                  ? 'Location Blocked'
-                  : 'GPS Paused'}
+              <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {locationAlertStatus === 'watching'
+                  ? 'GPS Active · 3m dwell'
+                  : locationAlertStatus === 'denied'
+                    ? 'Location Blocked'
+                    : 'GPS Paused'}
+              </span>
             </span>
           </div>
-
-          {onTestStopAlert && (
-            <button
-              type="button"
-              onClick={onTestStopAlert}
-              className="w-full py-2.5 px-3.5 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
-              style={{
-                backgroundColor: 'var(--brand-soft)',
-                borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
-                color: 'var(--brand)',
-              }}
-            >
-              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Test Bus-Stop Notification Now</span>
-            </button>
-          )}
         </section>
       )}
 
       {/* Edit Profile & DuitNow Settings */}
       <form
         onSubmit={handleSave}
-        className="rounded-3xl p-4 border space-y-3.5"
+        className="fs-profile-card rounded-3xl p-4 border space-y-3.5"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -395,7 +532,7 @@ export function ProfileView({
 
           {isPaymentQrImage(paymentHandle) ? (
             <div
-              className="rounded-2xl p-3 border flex items-center justify-between gap-3"
+              className="rounded-2xl p-2.5 sm:p-3 border flex items-center justify-between gap-2.5"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor:
@@ -404,9 +541,9 @@ export function ProfileView({
                     : 'var(--border-subtle)',
               }}
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div
-                  className="w-16 h-16 p-1 rounded-xl bg-white border shrink-0"
+                  className="w-14 h-14 p-1 rounded-xl bg-white border shrink-0"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <img
@@ -416,7 +553,7 @@ export function ProfileView({
                   />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold flex items-center gap-1">
+                  <div className="text-xs font-bold flex items-center gap-1 whitespace-nowrap">
                     {uploadingQr ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
@@ -438,7 +575,7 @@ export function ProfileView({
 
               <label
                 htmlFor={qrInputId}
-                className="fs-file-trigger px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="fs-file-trigger px-2.5 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
@@ -453,7 +590,7 @@ export function ProfileView({
                   disabled={uploadingQr}
                   className="visually-hidden"
                 />
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 {uploadingQr ? 'Checking...' : 'Replace'}
               </label>
             </div>
@@ -533,16 +670,40 @@ export function ProfileView({
 
       {/* Appearance Theme Switcher */}
       <section
-        className="rounded-3xl p-4 border space-y-3"
+        className="fs-profile-card rounded-3xl p-4 border flex flex-col gap-3"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <h2 className="text-sm font-extrabold m-0">Appearance</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="fs-card-heading font-extrabold m-0 flex items-center gap-1.5">
+            {theme === 'dark' ? (
+              <Moon className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+            ) : theme === 'light' ? (
+              <Sun className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+            ) : (
+              <Monitor className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+            )}
+            <span>Appearance</span>
+          </h2>
+          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            {theme === 'system'
+              ? 'Matches device'
+              : theme === 'light'
+                ? 'Light mode'
+                : 'Dark mode'}
+          </span>
+        </div>
+
         <div
-          className="grid grid-cols-3 p-1 rounded-2xl"
-          style={{ backgroundColor: 'var(--bg-elevated)' }}
+          role="radiogroup"
+          aria-label="Appearance theme"
+          className="grid grid-cols-3 gap-1 p-1 rounded-2xl border"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+          }}
         >
           {(
             [
@@ -550,22 +711,43 @@ export function ProfileView({
               { id: 'light', label: 'Light', Icon: Sun },
               { id: 'dark', label: 'Dark', Icon: Moon },
             ] as const
-          ).map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onChangeTheme(id)}
-              className="py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              style={
-                theme === id
-                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
+          ).map(({ id, label, Icon }) => {
+            const active = theme === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => onChangeTheme(id)}
+                className="py-2.5 px-2 rounded-xl text-xs flex items-center justify-center gap-1.5 border cursor-pointer whitespace-nowrap transition-all active:scale-[0.98] fs-focus-ring"
+                style={
+                  active
+                    ? {
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-primary)',
+                        borderColor: 'var(--border-subtle)',
+                        fontWeight: 800,
+                        boxShadow:
+                          '0 2px 6px -1px rgba(15, 31, 24, 0.1), 0 1px 2px rgba(15, 31, 24, 0.06)',
+                      }
+                    : {
+                        backgroundColor: 'transparent',
+                        color: 'var(--text-secondary)',
+                        borderColor: 'transparent',
+                        fontWeight: 600,
+                      }
+                }
+              >
+                <Icon
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={active ? { color: 'var(--brand)' } : undefined}
+                  aria-hidden="true"
+                />
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </div>
       </section>
 

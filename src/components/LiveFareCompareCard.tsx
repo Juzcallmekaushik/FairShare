@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ExternalLink,
   Loader2,
-  Sparkles,
   TrendingDown,
   XCircle,
 } from 'lucide-react';
@@ -18,7 +17,7 @@ import {
 } from '../data/providers';
 import { getStopById } from '../data/stops';
 import { analyzeFareScreenshot, type FareAnalysisResult } from '../lib/fareVerification';
-import { formatRm, getRouteEndpoints, timeAgo } from '../lib/utils';
+import { formatRm, getRouteEndpoints } from '../lib/utils';
 import { ModalDialog } from './ModalDialog';
 import type {
   Direction,
@@ -229,13 +228,13 @@ export function LiveFareCompareCard({
           borderColor: 'var(--border-subtle)',
         }}
       >
-        {/* Ultra-Compact Single-Strip Header (matches Remind-Me height) */}
+        {/* Clean Compact Header */}
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
-            className="flex items-center gap-2 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer fs-focus-ring rounded-lg"
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer fs-focus-ring rounded-lg"
           >
             <div
               className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
@@ -248,31 +247,23 @@ export function LiveFareCompareCard({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="text-[11.5px] font-extrabold truncate leading-tight">
-                  Live Fares
-                </span>
+                <span className="text-xs font-extrabold leading-tight">Live Fares</span>
                 {liveCount > 0 && (
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                 )}
-                {cheapestSummary && cheapestSummary.perPaxRm !== null && (
-                  <span
-                    className="text-[10px] font-extrabold font-mono-num px-1.5 py-0.25 rounded-full shrink-0"
-                    style={{
-                      backgroundColor: 'var(--brand-soft)',
-                      color: 'var(--brand)',
-                    }}
-                  >
-                    {cheapestSummary.provider.shortName} {formatRm(cheapestSummary.perPaxRm)}/p
-                  </span>
-                )}
               </div>
               <div
-                className="text-[10.5px] truncate leading-tight mt-0.5"
-                style={{ color: 'var(--text-muted)' }}
+                className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                style={{
+                  color:
+                    cheapestSummary && cheapestSummary.perPaxRm !== null
+                      ? 'var(--brand)'
+                      : 'var(--text-muted)',
+                }}
               >
-                {cheapestSummary && cheapestSummary.fareRm !== null
-                  ? `Best ${formatRm(cheapestSummary.fareRm)} total · Tap to compare 5 apps`
-                  : 'Compare Grab, Bolt, inDrive, AirAsia & Maxim'}
+                {cheapestSummary && cheapestSummary.perPaxRm !== null
+                  ? `${cheapestSummary.provider.shortName} · ${formatRm(cheapestSummary.perPaxRm)}/pax`
+                  : 'Compare 5 ride apps'}
               </div>
             </div>
           </button>
@@ -284,7 +275,7 @@ export function LiveFareCompareCard({
                 setAnalysis(null);
                 setSpotModalOpen(true);
               }}
-              className="py-1 px-2.5 rounded-full text-[10.5px] font-extrabold inline-flex items-center gap-1 border-0 cursor-pointer transition-transform active:scale-[0.97] fs-focus-ring"
+              className="py-1.5 px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 border-0 cursor-pointer transition-transform active:scale-[0.97] fs-focus-ring"
               style={{
                 backgroundColor: 'var(--brand)',
                 color: 'var(--brand-text)',
@@ -330,7 +321,7 @@ export function LiveFareCompareCard({
                       key={vt}
                       type="button"
                       onClick={() => setVehicleType(vt)}
-                      className="px-2 py-0.5 rounded-md text-[10.5px] font-bold border-0 cursor-pointer transition-all fs-focus-ring"
+                      className="px-2.5 py-1 rounded-md text-[11px] font-bold border-0 cursor-pointer transition-all fs-focus-ring"
                       style={
                         active
                           ? {
@@ -349,8 +340,8 @@ export function LiveFareCompareCard({
                   );
                 })}
               </div>
-              <span className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                Split ÷ {seatDivisor} · Tap app to check
+              <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                Split ÷ {seatDivisor}
               </span>
             </div>
 
@@ -362,7 +353,7 @@ export function LiveFareCompareCard({
               }}
             >
               {providerSummaries.map((item) => {
-                const { provider, mode, fareRm, perPaxRm, updatedAt } = item;
+                const { provider, fareRm, perPaxRm } = item;
                 const isCheapest = cheapestProviderId === provider.id && fareRm !== null;
                 const link = buildProviderBookingLink(provider.id, stopId, direction);
                 const isCopied = copiedProvider === provider.id;
@@ -374,10 +365,10 @@ export function LiveFareCompareCard({
                     target={link.isExternalWeb ? '_blank' : undefined}
                     rel={link.isExternalWeb ? 'noreferrer' : undefined}
                     onClick={() => handleOpenAppCopy(provider.id)}
-                    className="flex items-center justify-between gap-2 px-3 py-2 no-underline transition-colors fs-focus-ring"
+                    className="flex items-center justify-between gap-3 px-3 py-2.5 no-underline transition-colors fs-focus-ring"
                     style={{
                       backgroundColor: isCheapest
-                        ? 'color-mix(in srgb, var(--brand-soft) 50%, var(--bg-surface))'
+                        ? 'color-mix(in srgb, var(--brand-soft) 55%, var(--bg-surface))'
                         : 'var(--bg-surface)',
                       borderColor: 'var(--border-subtle)',
                       color: 'var(--text-primary)',
@@ -389,60 +380,37 @@ export function LiveFareCompareCard({
                         style={{ backgroundColor: provider.accent }}
                         aria-hidden="true"
                       />
-                      <span className="text-xs font-extrabold truncate">{provider.shortName}</span>
-                      {isCheapest && (
-                        <span
-                          className="inline-flex items-center gap-0.5 text-[9.5px] font-extrabold px-1.5 py-0.25 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: 'var(--brand)',
-                            color: 'var(--brand-text)',
-                          }}
-                        >
-                          <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
-                          Best
-                        </span>
-                      )}
-                      {fareRm !== null && (
-                        <span
-                          className="text-[10px] font-medium truncate"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {mode === 'live' && updatedAt ? timeAgo(updatedAt) : 'Avg'}
-                        </span>
-                      )}
+                      <span className="text-[13px] font-bold truncate">{provider.shortName}</span>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       {isCopied ? (
                         <span
-                          className="inline-flex items-center gap-1 text-[11px] font-bold"
+                          className="inline-flex items-center gap-1 text-xs font-bold"
                           style={{ color: 'var(--brand)' }}
                         >
-                          <Check className="w-3 h-3" aria-hidden="true" />
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
                           Copied
                         </span>
-                      ) : fareRm !== null && perPaxRm !== null ? (
-                        <div className="flex items-baseline gap-1.5 font-mono-num">
-                          <span className="text-xs font-black tracking-tight">
-                            {formatRm(fareRm)}
-                          </span>
-                          <span
-                            className="text-[10.5px] font-bold"
-                            style={{ color: 'var(--brand)' }}
-                          >
-                            {formatRm(perPaxRm)}/{seatDivisor === 6 ? '6p' : '4p'}
-                          </span>
-                        </div>
+                      ) : perPaxRm !== null ? (
+                        <span
+                          className="text-[13px] font-extrabold font-mono-num"
+                          style={{
+                            color: isCheapest ? 'var(--brand)' : 'var(--text-primary)',
+                          }}
+                        >
+                          {formatRm(perPaxRm)}/pax
+                        </span>
                       ) : (
                         <span
-                          className="text-[11px] font-semibold"
+                          className="text-xs font-semibold"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           Check
                         </span>
                       )}
                       <ExternalLink
-                        className="w-3 h-3 shrink-0"
+                        className="w-3.5 h-3.5 shrink-0"
                         style={{ color: 'var(--text-muted)' }}
                         aria-hidden="true"
                       />

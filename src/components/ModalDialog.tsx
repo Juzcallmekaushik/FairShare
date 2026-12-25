@@ -92,7 +92,7 @@ export function ModalDialog({
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div
-        className="flex items-start justify-between gap-3 px-5 pt-5 pb-3.5 border-b"
+        className="flex items-start justify-between gap-3 px-4 pt-4 pb-3 sm:px-5 sm:pt-5 sm:pb-3.5 border-b"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div>
@@ -125,7 +125,7 @@ export function ModalDialog({
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="p-5 overflow-y-auto">{children}</div>
+      <div className="p-4 sm:p-5 overflow-y-auto">{children}</div>
     </dialog>
   );
 }

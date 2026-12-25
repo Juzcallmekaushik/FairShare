@@ -2145,7 +2145,7 @@ export function RideLobbyView({
 
                 <div>
                   <span className="block text-[11px] font-bold mb-1">Ride App Used</span>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     {RIDE_PROVIDERS.map((p) => {
                       const active = providerInput === p.id;
                       return (
@@ -2153,7 +2153,7 @@ export function RideLobbyView({
                           key={p.id}
                           type="button"
                           onClick={() => setProviderInput(p.id)}
-                          className="flex-1 min-w-[30%] py-1.5 px-1.5 rounded-xl text-[10.5px] font-extrabold border cursor-pointer truncate fs-focus-ring"
+                          className="shrink-0 py-1.5 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer fs-focus-ring"
                           style={
                             active
                               ? {

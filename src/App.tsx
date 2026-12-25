@@ -13,7 +13,6 @@ import { QrShareModal } from './components/QrShareModal';
 import { RideLobbyView } from './components/RideLobbyView';
 import { RiderAvatar } from './components/RiderAvatar';
 import { StopFeedView } from './components/StopFeedView';
-import { getStopById } from './data/stops';
 import { useIsMobileDevice } from './hooks/useIsMobileDevice';
 import { dataService } from './lib/dataService';
 import {
@@ -28,15 +27,17 @@ import {
   buildBusStopAlert,
   dispatchBusStopNotification,
   findNearestBusStop,
+  getNextStopAlertAtMs,
   getNotificationPermissionState,
   isStopAlertOnCooldown,
   loadStopAlertsEnabled,
+  loadStopDwellState,
   markStopAlertNotified,
   saveStopAlertsEnabled,
-  STOP_DWELL_MS,
+  saveStopDwellState,
   type BrowserNotificationPermission,
   type BusStopAlertPayload,
-  type NearbyStopMatch,
+  type StoredStopDwell,
 } from './lib/stopProximityAlerts';
 import { needsOnboarding } from './lib/utils';
 import { runViewTransition, type TransitionDirection } from './lib/viewTransition';
@@ -195,12 +196,9 @@ export function App() {
   const [locationAlertStatus, setLocationAlertStatus] = useState<
     'idle' | 'watching' | 'denied' | 'unsupported'
   >('idle');
-  const stopDwellRef = useRef<{
-    stopKey: string;
-    match: NearbyStopMatch;
-    enteredAt: number;
-    timerId: number | null;
-  } | null>(null);
+  const stopDwellTimerRef = useRef<number | null>(null);
+  const stopAlertsEnabledRef = useRef(stopAlertsEnabled);
+  stopAlertsEnabledRef.current = stopAlertsEnabled;
 
   const [theme, setTheme] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemePreference | null;
@@ -832,13 +830,16 @@ export function App() {
     ).length;
   }, [lobbies, user]);
 
-  // Keep latest user, lobbies & active count in refs for the geolocation watcher
+  // Keep latest user, lobbies, stop reports & active count in refs for the geolocation watcher
   const userRef = useRef(user);
   userRef.current = user;
   const lobbiesRef = useRef(lobbies);
   lobbiesRef.current = lobbies;
+  const reportsRef = useRef(reports);
+  reportsRef.current = reports;
   const myActiveCountRef = useRef(myActiveCount);
   myActiveCountRef.current = myActiveCount;
+  const stopAlertInFlightRef = useRef(false);
 
   // Handle ?stop=...&dir=...&action=create deep links from bus-stop notifications
   useEffect(() => {
@@ -899,83 +900,134 @@ export function App() {
     [openLobby, refreshData, showToast]
   );
 
-  const clearStopDwell = useCallback(() => {
-    if (stopDwellRef.current?.timerId !== null && stopDwellRef.current?.timerId !== undefined) {
-      window.clearTimeout(stopDwellRef.current.timerId);
+  const clearStopDwellTimer = useCallback(() => {
+    if (stopDwellTimerRef.current !== null) {
+      window.clearTimeout(stopDwellTimerRef.current);
+      stopDwellTimerRef.current = null;
     }
-    stopDwellRef.current = null;
   }, []);
 
+  const clearStopDwell = useCallback(() => {
+    clearStopDwellTimer();
+    saveStopDwellState(null);
+  }, [clearStopDwellTimer]);
+
   const triggerBusStopAlert = useCallback(
-    async (match: NearbyStopMatch, options?: { bypassCooldown?: boolean }) => {
+    async (dwell: StoredStopDwell) => {
       const currentUser = userRef.current;
       if (!currentUser) return null;
+      if (stopAlertInFlightRef.current) return null;
 
-      const cooldownKey = `${match.stopId}:${match.direction}`;
-      if (!options?.bypassCooldown) {
-        if (myActiveCountRef.current > 0) return null;
-        if (isStopAlertOnCooldown(cooldownKey)) return null;
-        markStopAlertNotified(cooldownKey);
+      if (myActiveCountRef.current > 0) return null;
+      if (isStopAlertOnCooldown(dwell.stopKey)) return null;
+
+      stopAlertInFlightRef.current = true;
+      try {
+        const alertNumber = (dwell.sentCount ?? 0) + 1;
+        const payload = buildBusStopAlert(
+          dwell.match,
+          lobbiesRef.current,
+          currentUser,
+          reportsRef.current,
+          alertNumber
+        );
+        const delivered = await dispatchBusStopNotification(payload, () => {
+          void handleBusStopAlertAction(payload);
+        });
+        // Persist sentCount + 10-min cooldown once a phone OS notification actually succeeded,
+        // keeping dwell active so a follow-up fires 10 minutes later if still at the stop.
+        if (delivered !== 'in_app_only') {
+          const sentAt = Date.now();
+          markStopAlertNotified(dwell.stopKey, sentAt);
+          const latest = loadStopDwellState();
+          if (latest && latest.stopKey === dwell.stopKey) {
+            saveStopDwellState({
+              ...latest,
+              sentCount: alertNumber,
+              lastSentAt: sentAt,
+            });
+          }
+        }
+        return { payload, delivered };
+      } finally {
+        stopAlertInFlightRef.current = false;
       }
-
-      const payload = buildBusStopAlert(match, lobbiesRef.current, currentUser);
-      const delivered = await dispatchBusStopNotification(payload, () => {
-        void handleBusStopAlertAction(payload);
-      });
-      return { payload, delivered };
     },
     [handleBusStopAlertAction]
   );
 
-  // Track dwell at a detected bus stop; only fire phone OS notification after >3 minutes there
+  const checkStoredDwellElapsed = useCallback(() => {
+    if (!stopAlertsEnabledRef.current) return;
+    if (getNotificationPermissionState() !== 'granted') return;
+    const stored = loadStopDwellState();
+    if (!stored) return;
+    if (myActiveCountRef.current > 0) {
+      clearStopDwell();
+      return;
+    }
+
+    const now = Date.now();
+    const nextAlertAt = getNextStopAlertAtMs(stored, now);
+    if (now >= nextAlertAt) {
+      clearStopDwellTimer();
+      void triggerBusStopAlert(stored).then((res) => {
+        if (res && res.delivered !== 'in_app_only') {
+          checkStoredDwellElapsedRef.current();
+        }
+      });
+      return;
+    }
+
+    clearStopDwellTimer();
+    const remaining = Math.max(500, nextAlertAt - now);
+    stopDwellTimerRef.current = window.setTimeout(() => {
+      checkStoredDwellElapsedRef.current();
+    }, remaining);
+  }, [clearStopDwell, clearStopDwellTimer, triggerBusStopAlert]);
+
+  // Track dwell at a detected bus stop: 1st phone notification after >3 mins, then every 10 mins if still waiting
   const handleGeofencePosition = useCallback(
-    (lat: number, lng: number) => {
-      const match = findNearestBusStop(lat, lng);
+    (lat: number, lng: number, accuracyMeters = 0) => {
+      const match = findNearestBusStop(lat, lng, undefined, accuracyMeters);
       if (!match) {
         clearStopDwell();
         return;
       }
 
       const stopKey = `${match.stopId}:${match.direction}`;
-      if (myActiveCountRef.current > 0 || isStopAlertOnCooldown(stopKey)) {
+      if (myActiveCountRef.current > 0) {
         clearStopDwell();
         return;
       }
 
-      const existing = stopDwellRef.current;
+      const existing = loadStopDwellState();
       if (existing && existing.stopKey === stopKey) {
-        existing.match = match;
-        if (Date.now() - existing.enteredAt >= STOP_DWELL_MS) {
-          clearStopDwell();
-          void triggerBusStopAlert(match);
-        }
+        saveStopDwellState({ ...existing, match });
+        checkStoredDwellElapsed();
         return;
       }
 
-      clearStopDwell();
-      const enteredAt = Date.now();
-      const timerId = window.setTimeout(() => {
-        const cur = stopDwellRef.current;
-        if (!cur || cur.stopKey !== stopKey) return;
-        const latestMatch = cur.match;
-        clearStopDwell();
-        void triggerBusStopAlert(latestMatch);
-      }, STOP_DWELL_MS);
-
-      stopDwellRef.current = {
+      saveStopDwellState({
         stopKey,
         match,
-        enteredAt,
-        timerId,
-      };
+        enteredAt: Date.now(),
+        sentCount: 0,
+      });
+      checkStoredDwellElapsed();
     },
-    [clearStopDwell, triggerBusStopAlert]
+    [clearStopDwell, checkStoredDwellElapsed]
   );
 
-  // Continuous geolocation watcher when Bus Stop Proximity Alerts are enabled
+  const handleGeofencePositionRef = useRef(handleGeofencePosition);
+  handleGeofencePositionRef.current = handleGeofencePosition;
+  const checkStoredDwellElapsedRef = useRef(checkStoredDwellElapsed);
+  checkStoredDwellElapsedRef.current = checkStoredDwellElapsed;
+
+  // Continuous geolocation watcher + heartbeat when Bus Stop Proximity Alerts are enabled
+  // Keyed strictly on primitive userId so profile/lobby refreshes never wipe the 3-min dwell timer!
   useEffect(() => {
-    if (!isMobile || !user || requiresOnboarding || !stopAlertsEnabled) {
-      clearStopDwell();
+    if (!isMobile || !userId || requiresOnboarding || !stopAlertsEnabled) {
+      clearStopDwellTimer();
       setLocationAlertStatus('idle');
       return;
     }
@@ -985,28 +1037,51 @@ export function App() {
     }
 
     setLocationAlertStatus('watching');
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        setLocationAlertStatus('watching');
-        handleGeofencePosition(pos.coords.latitude, pos.coords.longitude);
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setLocationAlertStatus('denied');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 30_000,
-        timeout: 15_000,
+    checkStoredDwellElapsedRef.current();
+
+    const onPos = (pos: GeolocationPosition) => {
+      setLocationAlertStatus('watching');
+      handleGeofencePositionRef.current(
+        pos.coords.latitude,
+        pos.coords.longitude,
+        pos.coords.accuracy
+      );
+    };
+    const onErr = (err: GeolocationPositionError) => {
+      if (err.code === err.PERMISSION_DENIED) {
+        setLocationAlertStatus('denied');
       }
-    );
+    };
+
+    const geoOpts: PositionOptions = {
+      enableHighAccuracy: false,
+      maximumAge: 60_000,
+      timeout: 20_000,
+    };
+
+    // Immediate fix on mount + continuous watch
+    navigator.geolocation.getCurrentPosition(onPos, onErr, geoOpts);
+    const watchId = navigator.geolocation.watchPosition(onPos, onErr, geoOpts);
+
+    // Heartbeat + visibility resume so mobile browser timer throttling never misses the 3-min mark
+    const heartbeatId = window.setInterval(() => {
+      checkStoredDwellElapsedRef.current();
+    }, 10_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkStoredDwellElapsedRef.current();
+        navigator.geolocation.getCurrentPosition(onPos, onErr, geoOpts);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
-      clearStopDwell();
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearStopDwellTimer();
     };
-  }, [isMobile, user, requiresOnboarding, stopAlertsEnabled, handleGeofencePosition, clearStopDwell]);
+  }, [isMobile, userId, requiresOnboarding, stopAlertsEnabled, clearStopDwellTimer]);
 
   const handleToggleStopAlerts = useCallback(
     async (nextEnabled: boolean) => {
@@ -1032,12 +1107,16 @@ export function App() {
       saveStopAlertsEnabled(true);
       setStopAlertsEnabled(true);
 
-      // Prompt browser location immediately on user gesture and begin 3-min dwell timer if at a stop
+      // Prompt browser location immediately on user gesture
       if ('geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             setLocationAlertStatus('watching');
-            handleGeofencePosition(pos.coords.latitude, pos.coords.longitude);
+            handleGeofencePositionRef.current(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              pos.coords.accuracy
+            );
           },
           (err) => {
             if (err.code === err.PERMISSION_DENIED) {
@@ -1045,59 +1124,17 @@ export function App() {
               showToast('Location permission blocked — enable it in browser settings for stop alerts.');
             }
           },
-          { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }
+          { enableHighAccuracy: false, timeout: 20_000, maximumAge: 60_000 }
         );
       }
 
       if (perm === 'denied') {
         showToast('Notifications are blocked — allow Notifications in browser settings for phone alerts.');
       } else {
-        showToast('Bus stop alerts on! You’ll get a phone notification after 3 mins at a stop.');
+        showToast('Bus stop alerts enabled! We’ll notify your phone after 3 mins at a stop.');
       }
     },
-    [showToast, clearStopDwell, handleGeofencePosition]
-  );
-
-  const handleTestStopAlert = useCallback(
-    async (stopIdOverride?: string, dirOverride?: Direction) => {
-      const targetStopId =
-        stopIdOverride && stopIdOverride !== 'other-nearby'
-          ? stopIdOverride
-          : selectedStopId !== 'other-nearby'
-            ? selectedStopId
-            : 'lrt-bj';
-      const targetDir = dirOverride ?? direction;
-      const stop = getStopById(targetStopId);
-
-      // Request notification permission if not yet decided so test fires a real OS notification
-      let perm = getNotificationPermissionState();
-      if (perm === 'default' && 'Notification' in window) {
-        try {
-          perm = await Notification.requestPermission();
-        } catch {
-          perm = getNotificationPermissionState();
-        }
-      }
-      setNotificationPermission(perm);
-
-      const res = await triggerBusStopAlert(
-        {
-          stopId: stop.id,
-          stopName: stop.shortName,
-          direction: targetDir,
-          distanceMeters: 25,
-          isCampus: false,
-        },
-        { bypassCooldown: true }
-      );
-
-      if (!res || res.delivered === 'in_app_only') {
-        showToast('Allow browser Notifications (or install PWA to Home Screen) to receive phone alerts.');
-      } else {
-        showToast(`Phone notification sent for ${stop.shortName}!`);
-      }
-    },
-    [selectedStopId, direction, triggerBusStopAlert, showToast]
+    [showToast, clearStopDwell]
   );
 
   const loginInitialMode = useMemo<'signin' | 'signup'>(() => {
@@ -1287,7 +1324,6 @@ export function App() {
                   }
                   stopAlertsEnabled={stopAlertsEnabled}
                   onEnableStopAlerts={() => void handleToggleStopAlerts(true)}
-                  onTestStopAlert={() => void handleTestStopAlert()}
                 />
               )}
 
@@ -1315,7 +1351,6 @@ export function App() {
                   notificationPermission={notificationPermission}
                   locationAlertStatus={locationAlertStatus}
                   onToggleStopAlerts={(next) => void handleToggleStopAlerts(next)}
-                  onTestStopAlert={() => void handleTestStopAlert()}
                 />
               )}
             </main>

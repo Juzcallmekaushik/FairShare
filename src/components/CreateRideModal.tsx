@@ -218,7 +218,7 @@ export function CreateRideModal({
       title="Start a Ride Share"
       subtitle="Split fares with verified APU students"
     >
-      <form ref={formRef} onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form ref={formRef} onSubmit={handleSubmit} className="space-y-3.5" noValidate>
         {error && (
           <div
             role="alert"
@@ -260,37 +260,37 @@ export function CreateRideModal({
           ))}
         </div>
 
-        {/* Stop & Departure paired with identical select geometry */}
-        <div className="grid grid-cols-[1.25fr_1fr] gap-3">
+        {/* Stop & Departure paired with identical single-line select geometry */}
+        <div className="grid grid-cols-[1.25fr_1fr] gap-2.5 items-end">
           <div className="min-w-0">
-            <label htmlFor="create-stop" className="block text-xs font-bold mb-1.5">
+            <label htmlFor="create-stop" className="block text-xs font-bold mb-1">
               {direction === 'to_apu' ? 'Pickup Stop' : 'Drop-off Stop'}
             </label>
             <select
               id="create-stop"
               value={stopId}
               onChange={(e) => handleStopOrDirChange(e.target.value, direction)}
-              className="fs-input fs-select"
+              className="fs-input fs-select !min-h-[44px] h-[44px] truncate"
             >
               {BUKIT_JALIL_STOPS.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.id === 'other-nearby' && customSpot?.name.trim()
                     ? customSpot.name.trim()
-                    : s.name}
+                    : s.shortName}
                 </option>
               ))}
             </select>
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="create-depart" className="block text-xs font-bold mb-1.5">
+            <label htmlFor="create-depart" className="block text-xs font-bold mb-1">
               Departure
             </label>
             <select
               id="create-depart"
               value={departureLabel}
               onChange={(e) => setDepartureLabel(e.target.value)}
-              className="fs-input fs-select"
+              className="fs-input fs-select !min-h-[44px] h-[44px] truncate"
             >
               {DEPARTURE_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
@@ -316,10 +316,10 @@ export function CreateRideModal({
           </div>
         )}
 
-        {/* E-Hailing App Provider (balanced wrap pills for all 5 Malaysian apps) */}
+        {/* E-Hailing App Provider (clean single-row horizontal pill rail) */}
         <div>
-          <span className="block text-xs font-bold mb-2">Ride App</span>
-          <div className="flex flex-wrap gap-2">
+          <span className="block text-xs font-bold mb-1.5">Ride App</span>
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {RIDE_PROVIDERS.map((p) => {
               const active = rideProvider === p.id;
               return (
@@ -340,7 +340,7 @@ export function CreateRideModal({
                       );
                     }
                   }}
-                  className="flex-1 min-w-[30%] h-10 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer fs-focus-ring flex items-center justify-center gap-1.5"
+                  className="shrink-0 h-9 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer fs-focus-ring flex items-center justify-center gap-1.5"
                   style={
                     active
                       ? {
@@ -373,8 +373,8 @@ export function CreateRideModal({
 
         {/* Ride Type (full-width 2-column selector for clean breathing room) */}
         <div>
-          <span className="block text-xs font-bold mb-2">Ride Type</span>
-          <div className="grid grid-cols-2 gap-2.5">
+          <span className="block text-xs font-bold mb-1.5">Ride Type</span>
+          <div className="grid grid-cols-2 gap-2">
             {(
               [
                 { id: 'grab_4', label: activeProvider.fourSeatLabel, seats: 4 },
@@ -481,7 +481,7 @@ export function CreateRideModal({
 
         {/* Fare & Screenshot Verification Card (Fare strictly locked from verified screenshot) */}
         <div
-          className="rounded-2xl p-4 border space-y-3"
+          className="rounded-2xl p-3 border space-y-2.5"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
@@ -549,7 +549,7 @@ export function CreateRideModal({
 
           {/* Ride Fare Screenshot Proof (Verified via on-device OCR + 10-min freshness check) */}
           <div
-            className="pt-3 border-t space-y-2.5"
+            className="pt-2.5 border-t space-y-2"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             {uploadingFareShot ? (
@@ -726,7 +726,7 @@ export function CreateRideModal({
             ) : (
               <label
                 htmlFor={fareShotInputId}
-                className="fs-file-trigger w-full py-3 px-3.5 rounded-xl border border-dashed flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                className="fs-file-trigger w-full py-2.5 px-3 rounded-xl border border-dashed flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: error?.toLowerCase().includes('screenshot')
