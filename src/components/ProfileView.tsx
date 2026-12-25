@@ -277,23 +277,6 @@ export function ProfileView({
             </span>
           </div>
 
-          <div
-            className="rounded-2xl p-3 text-[11px] leading-relaxed space-y-1"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <div>
-              <strong style={{ color: 'var(--text-primary)' }}>When a lobby is open:</strong>{' '}
-              “Queue too long? Don’t worry, there is a lobby open waiting for people. Join Now!”
-            </div>
-            <div>
-              <strong style={{ color: 'var(--text-primary)' }}>When no lobby exists yet:</strong>{' '}
-              “Queue too long? Be the first to start a lobby!”
-            </div>
-          </div>
-
           {onTestStopAlert && (
             <button
               type="button"
