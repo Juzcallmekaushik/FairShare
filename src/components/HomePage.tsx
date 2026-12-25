@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowRight,
@@ -6,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Clock,
   Copy,
   GraduationCap,
@@ -16,116 +15,23 @@ import {
   Menu,
   MessageSquareText,
   QrCode,
+  ShieldCheck,
   Smartphone,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
-import { dataService } from '../lib/dataService';
-import { formatRm, getRouteEndpoints, parseMeetingPoint } from '../lib/utils';
+import { APU_CAMPUS, BUKIT_JALIL_STOPS } from '../data/stops';
+import { formatRm } from '../lib/utils';
 import { BrandMark } from './BrandMark';
 import { ModalDialog } from './ModalDialog';
-import type { Direction, PublicOpenLobby, StopFareStat, StudentProfile } from '../types';
-
-const HOMEPAGE_STOPS = BUKIT_JALIL_STOPS.filter((s) => s.id !== 'other-nearby');
+import type { Direction, StudentProfile } from '../types';
 
 interface HomePageProps {
   user: StudentProfile | null;
   isMobile: boolean;
   onNavigate: (path: string) => void;
 }
-
-type FooterDocKey = 'safety' | 'privacy' | 'terms' | 'contact';
-
-const FOOTER_DOCS: Record<
-  FooterDocKey,
-  {
-    title: string;
-    subtitle: string;
-    sections: { heading: string; body: string }[];
-  }
-> = {
-  terms: {
-    title: 'Terms of Use',
-    subtitle: 'FairShare campus ride-sharing terms',
-    sections: [
-      {
-        heading: '1. APU Student Eligibility',
-        body: 'FairShare is strictly for verified Asia Pacific University (APU) students with a valid @mail.apu.edu.my or @apu.edu.my email and TP Number. Sharing or misrepresenting accounts is not permitted.',
-      },
-      {
-        heading: '2. Independent Coordination Tool',
-        body: 'FairShare helps students coordinate shared Grab rides and calculate splits. FairShare is not affiliated with Grab or APU shuttle services, does not provide transport, and does not process or hold any payments.',
-      },
-      {
-        heading: '3. Fair Splits & Rider Etiquette',
-        body: 'Once a Grab car is booked for your lobby, all riders agree to board at the agreed pickup bay and settle their exact split (fare + tolls) promptly via the booker’s DuitNow or Touch ’n Go QR.',
-      },
-      {
-        heading: '4. Ladies-Only Compliance',
-        body: 'Ladies-Only lobbies are restricted exclusively to verified female students. Attempting to bypass safety filters may result in immediate account suspension.',
-      },
-    ],
-  },
-  privacy: {
-    title: 'Privacy Policy',
-    subtitle: 'How FairShare handles your student data',
-    sections: [
-      {
-        heading: '1. Information We Collect',
-        body: 'We store only what is needed for verified campus matching: your APU email, display name, TP number, gender (for Ladies-Only ride eligibility), and your uploaded DuitNow / Touch ’n Go Payment QR image.',
-      },
-      {
-        heading: '2. Who Sees Your Details',
-        body: 'Your name and TP badge are shown to authenticated APU students inside shared lobbies. Your Payment QR is displayed only to co-riders inside your active Grab lobby so they can pay you directly.',
-      },
-      {
-        heading: '3. No Data Selling',
-        body: 'We never sell, rent, or share student details or ride activity with third-party advertisers.',
-      },
-      {
-        heading: '4. Control & Deletion',
-        body: 'You can update your profile or replace your Payment QR anytime in the Profile tab, or contact us to delete your account and associated records.',
-      },
-    ],
-  },
-  safety: {
-    title: 'Safety Guidelines',
-    subtitle: 'Best practices for every Bukit Jalil ↔ APU ride',
-    sections: [
-      {
-        heading: 'Verify TP Badges First',
-        body: 'Check each co-rider’s name and verified TP Number inside the lobby when meeting at the bus shelter or guardhouse.',
-      },
-      {
-        heading: 'Confirm the Official Grab Car',
-        body: 'Always match the vehicle plate number and car model in your lobby against the official Grab booking before stepping in.',
-      },
-      {
-        heading: 'Wait at Preset Pickup Bays',
-        body: 'Use well-lit, visible meeting spots such as LRT Exit A shelter, residence guardhouses, Pavilion Level 2 Grab Lounge, or APU Main Lobby Foyer.',
-      },
-      {
-        heading: 'Use Ladies-Only When Preferred',
-        body: 'Female students can create or filter for Ladies-Only lobbies anytime for added comfort during early mornings, rainy nights, or late campus hours.',
-      },
-    ],
-  },
-  contact: {
-    title: 'Contact & Support',
-    subtitle: 'Feedback, new stop requests & account help',
-    sections: [
-      {
-        heading: 'Suggest a Stop or Feature',
-        body: 'Want us to add another condo or shuttle stop near APU, Bukit Jalil, Sri Petaling, or Seri Kembangan? Reach out with the stop name and landmark.',
-      },
-      {
-        heading: 'Account & Safety Support',
-        body: 'For TP verification issues, safety reports, or data deletion requests, email us from your @mail.apu.edu.my address at support@fairshare.my.',
-      },
-    ],
-  },
-};
 
 const NAV_LINKS = [
   { href: '#how-it-works', label: 'How It Works' },
@@ -137,7 +43,7 @@ const NAV_LINKS = [
 const FAQ_ITEMS = [
   {
     q: 'Who can use FairShare?',
-    a: 'Only verified Asia Pacific University (APU) students with an @mail.apu.edu.my or @apu.edu.my email and a TP Number. Every rider’s TP badge is visible in the lobby so you always know who you are sharing with.',
+    a: 'Only verified Asia Pacific University (APU) students with an @mail.apu.edu.my or @apu.edu.my email and a TP0XXXXX student ID. Every rider’s TP badge is visible in the lobby so you always know who you are sharing with.',
   },
   {
     q: 'How does FairShare split the Grab fare?',
@@ -165,7 +71,7 @@ const STEPS = [
   {
     num: '01',
     title: 'Pick your stop & check bus pulse',
-    desc: 'Choose from 7 preset stops — Bukit Jalil LRT, Parkhill, Fortune Park, Endah, Pavilion BJ, Pinnacle Sri Petaling, COG — or pin any custom spot on the map.',
+    desc: 'Choose from 10 preset stops — APU Main Entrance, Parkhill, Fortune Park, One South, COG, Endah, Pavilion BJ, Bukit Jalil LRT, Pinnacle Sri Petaling, or another spot nearby — and see live bus delays.',
     Icon: Bus,
   },
   {
@@ -185,7 +91,7 @@ const STEPS = [
 const FEATURES = [
   {
     title: 'APU Student-Only Verification',
-    desc: 'Restricted to @mail.apu.edu.my / @apu.edu.my emails and TP Numbers. Check your co-riders’ verified TP badges before stepping into the car.',
+    desc: 'Restricted to @mail.apu.edu.my / @apu.edu.my emails and TP0XXXXX IDs. Check your co-riders’ verified TP badges before stepping into the car.',
     Icon: GraduationCap,
     accent: 'brand',
   },
@@ -227,44 +133,15 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
   const [dirSwitchCount, setDirSwitchCount] = useState(0);
   const [riderCount, setRiderCount] = useState<2 | 3 | 4 | 6>(4);
   const [mobileQrOpen, setMobileQrOpen] = useState(false);
-  const [activeDoc, setActiveDoc] = useState<FooterDocKey | null>(null);
   const [mobileQrUrl, setMobileQrUrl] = useState('');
   const [copiedMobileLink, setCopiedMobileLink] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [stopFareStats, setStopFareStats] = useState<StopFareStat[]>([]);
-  const [openLobbies, setOpenLobbies] = useState<PublicOpenLobby[]>([]);
-
-  // Realistic randomized initial fares (RM 0.50 increments within each stop's typical range)
-  // used when a stop has no logged rides yet, then progressively replaced by real ride averages.
-  const initialRandomFares = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const stop of HOMEPAGE_STOPS) {
-      const steps = Math.max(1, Math.round((stop.typicalFareMax - stop.typicalFareMin) * 2));
-      const randomStep = Math.floor(Math.random() * (steps + 1));
-      map[stop.id] = Number((stop.typicalFareMin + randomStep * 0.5).toFixed(2));
-    }
-    return map;
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      dataService.fetchPublicStopFareStats().catch(() => [] as StopFareStat[]),
-      dataService.fetchPublicOpenLobbies().catch(() => [] as PublicOpenLobby[]),
-    ]).then(([stats, lobbies]) => {
-      if (cancelled) return;
-      setStopFareStats(stats);
-      setOpenLobbies(lobbies);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
 
   const drawerRef = useRef<HTMLDialogElement>(null);
   const drawerScrollerRef = useRef<HTMLDivElement>(null);
   const drawerSheetRef = useRef<HTMLElement>(null);
-  const drawerHasEnteredRef = useRef(false);
+  const drawerStateRef = useRef<'closed' | 'opening' | 'open' | 'closing'>('closed');
+  const drawerCloseTimerRef = useRef<number | null>(null);
   const drawerId = useId();
 
   // Fallback for browsers without native exclusive <details name="...">
@@ -325,252 +202,144 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
     }
   };
 
-  const closeDrawerImmediate = useCallback(() => {
-    const drawer = drawerRef.current;
-    const scroller = drawerScrollerRef.current;
-    drawerHasEnteredRef.current = false;
-    if (scroller) {
-      scroller.scrollTo({ left: 0, behavior: 'instant' });
+  // Right-side slide-in navigation drawer (<dialog> + scroll-snap + IntersectionObserver)
+  const finishCloseDrawer = () => {
+    if (drawerCloseTimerRef.current !== null) {
+      window.clearTimeout(drawerCloseTimerRef.current);
+      drawerCloseTimerRef.current = null;
     }
+    const drawer = drawerRef.current;
+    drawerStateRef.current = 'closed';
+    setDrawerOpen(false);
     if (drawer?.open) {
       drawer.close();
     }
-    setDrawerOpen(false);
-  }, []);
+  };
 
-  const closeDrawer = useCallback(() => {
+  const openMobileDrawer = async () => {
     const drawer = drawerRef.current;
     const scroller = drawerScrollerRef.current;
-    if (!drawer?.open || !scroller) return;
-    if (!drawerHasEnteredRef.current && scroller.scrollLeft <= 1) {
-      closeDrawerImmediate();
+    if (!drawer || !scroller) return;
+
+    if (drawerCloseTimerRef.current !== null) {
+      window.clearTimeout(drawerCloseTimerRef.current);
+      drawerCloseTimerRef.current = null;
+    }
+
+    drawerStateRef.current = 'opening';
+    if (!drawer.open) {
+      drawer.showModal();
+    }
+
+    // Start at the closed left spacer stop, then animate into the right sheet stop
+    scroller.scrollTo({ left: 0, behavior: 'instant' });
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    );
+
+    if (drawerStateRef.current !== 'opening' || !drawer.open) return;
+    scroller.scrollTo({ left: scroller.scrollWidth, behavior: 'auto' });
+  };
+
+  const closeMobileDrawer = () => {
+    const drawer = drawerRef.current;
+    const scroller = drawerScrollerRef.current;
+    if (!drawer?.open || !scroller) {
+      finishCloseDrawer();
       return;
     }
+    drawerStateRef.current = 'closing';
     scroller.scrollTo({ left: 0, behavior: 'auto' });
-  }, [closeDrawerImmediate]);
 
-  const openDrawer = useCallback(() => {
-    const drawer = drawerRef.current;
-    const scroller = drawerScrollerRef.current;
-    const sheet = drawerSheetRef.current;
-    if (!drawer || !scroller || !sheet || drawer.open) return;
+    if (drawerCloseTimerRef.current !== null) {
+      window.clearTimeout(drawerCloseTimerRef.current);
+    }
+    drawerCloseTimerRef.current = window.setTimeout(() => {
+      if (drawerStateRef.current === 'closing') {
+        finishCloseDrawer();
+      }
+    }, 450);
+  };
 
-    drawerHasEnteredRef.current = false;
-    drawer.showModal();
-
-    // Update touch-action based on whether the drawer content overflows vertically,
-    // preventing background touch-scroll chaining on Safari/older mobile browsers
-    // while keeping horizontal swipe-to-dismiss native.
-    const syncTouchAction = () => {
-      sheet.style.touchAction =
-        sheet.scrollHeight > sheet.clientHeight + 1 ? 'pan-x pan-y' : 'pan-x';
-    };
-
-    scroller.scrollTo({ left: 0, behavior: 'instant' });
-    requestAnimationFrame(() => {
-      syncTouchAction();
-      requestAnimationFrame(() => {
-        if (!drawer.open) return;
-        scroller.scrollTo({ left: scroller.scrollWidth, behavior: 'auto' });
-      });
-    });
-  }, []);
-
-  // Wire right-side navigation drawer observer, backdrop fade fallback, Escape & scroll containment
   useEffect(() => {
     const drawer = drawerRef.current;
     const scroller = drawerScrollerRef.current;
     const sheet = drawerSheetRef.current;
     if (!drawer || !scroller || !sheet) return;
 
-    const visibleThreshold = Math.min(0.01, 1 / Math.max(window.innerWidth, 320));
-
+    const visibleThreshold = Math.min(0.05, 1 / Math.max(1, window.innerWidth));
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries.at(-1);
         if (!entry || !drawer.open) return;
-
-        if (entry.intersectionRatio >= visibleThreshold) {
-          drawerHasEnteredRef.current = true;
-        }
         if (entry.intersectionRatio >= 0.98) {
+          drawerStateRef.current = 'open';
           setDrawerOpen(true);
-        } else if (drawerHasEnteredRef.current && entry.intersectionRatio < visibleThreshold) {
-          drawerHasEnteredRef.current = false;
-          drawer.close();
-          setDrawerOpen(false);
+        } else if (
+          entry.intersectionRatio <= visibleThreshold &&
+          (drawerStateRef.current === 'open' || drawerStateRef.current === 'closing')
+        ) {
+          finishCloseDrawer();
         }
       },
-      { root: drawer, threshold: [visibleThreshold, 0.98, 1] }
+      { root: drawer, threshold: [visibleThreshold, 0.98] }
     );
     observer.observe(sheet);
 
-    // Fallback backdrop opacity sync when CSS scroll-driven animations aren't supported
-    const supportsScrollTimeline =
-      typeof CSS !== 'undefined' && CSS.supports('animation-timeline: scroll()');
-    const handleScroll = () => {
-      const width = sheet.offsetWidth || 1;
-      const ratio = Math.min(1, Math.max(0, scroller.scrollLeft / width));
+    const onScrollFallback = () => {
+      const width = Math.max(1, sheet.offsetWidth);
+      const ratio = Math.max(0, Math.min(1, scroller.scrollLeft / width));
       drawer.style.setProperty('--drawer-backdrop', String(ratio));
     };
-    if (!supportsScrollTimeline) {
-      scroller.addEventListener('scroll', handleScroll, { passive: true });
+
+    const needsScrollFallback =
+      typeof CSS === 'undefined' || !CSS.supports('animation-timeline: scroll()');
+    if (needsScrollFallback) {
+      scroller.addEventListener('scroll', onScrollFallback, { passive: true });
     }
 
-    // Light-dismiss on backdrop tap (anywhere outside the sheet)
-    const handleClick = (event: globalThis.MouseEvent) => {
-      if (event.target instanceof Node && !sheet.contains(event.target)) {
-        closeDrawer();
-      }
-    };
-
-    // Escape key slides the drawer out instead of snapping shut
-    const handleCancel = (event: Event) => {
+    const onCancel = (event: Event) => {
       if (event.cancelable) {
         event.preventDefault();
-        closeDrawer();
+        closeMobileDrawer();
       } else {
-        drawerHasEnteredRef.current = false;
-        setDrawerOpen(false);
+        finishCloseDrawer();
       }
     };
-
-    // Prevent vertical wheel scrolling over the backdrop or non-overflowing sheet
-    // from chaining to the background page on browsers without non-scrollable overscroll-behavior
-    const handleWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) < Math.abs(event.deltaX)) return;
-      const insideSheet = event.target instanceof Node && sheet.contains(event.target);
-      if (!insideSheet) {
-        event.preventDefault();
-        return;
-      }
-      const canScrollVertically = sheet.scrollHeight > sheet.clientHeight + 1;
-      if (!canScrollVertically) {
-        event.preventDefault();
-        return;
-      }
-      const atTop = sheet.scrollTop <= 0 && event.deltaY < 0;
-      const atBottom =
-        sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 1 && event.deltaY > 0;
-      if (atTop || atBottom) {
-        event.preventDefault();
-      }
-    };
-
-    drawer.addEventListener('click', handleClick);
-    drawer.addEventListener('cancel', handleCancel);
-    drawer.addEventListener('wheel', handleWheel, { passive: false });
+    drawer.addEventListener('cancel', onCancel);
 
     return () => {
       observer.disconnect();
-      if (!supportsScrollTimeline) {
-        scroller.removeEventListener('scroll', handleScroll);
+      if (needsScrollFallback) {
+        scroller.removeEventListener('scroll', onScrollFallback);
       }
-      drawer.removeEventListener('click', handleClick);
-      drawer.removeEventListener('cancel', handleCancel);
-      drawer.removeEventListener('wheel', handleWheel);
+      drawer.removeEventListener('cancel', onCancel);
+      if (drawerCloseTimerRef.current !== null) {
+        window.clearTimeout(drawerCloseTimerRef.current);
+      }
     };
-  }, [closeDrawer]);
+  }, []);
 
   const handleLinkClick = (e: MouseEvent<HTMLAnchorElement>, path: string) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
-    closeDrawerImmediate();
+    closeMobileDrawer();
     onNavigate(path);
   };
 
-  const handleAnchorClick = (e: MouseEvent<HTMLAnchorElement>, href: string) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    const id = href.replace(/^#/, '');
-    const target = document.getElementById(id);
-    if (!target) return;
-    e.preventDefault();
-    closeDrawer();
-    if (window.location.hash !== href) {
-      window.history.pushState(null, '', href);
-    }
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    requestAnimationFrame(() => {
-      target.scrollIntoView({
-        behavior: reducedMotion ? 'auto' : 'smooth',
-        block: 'start',
-      });
-    });
-  };
-
   const previewStop = useMemo(
-    () => HOMEPAGE_STOPS.find((s) => s.id === previewStopId) ?? HOMEPAGE_STOPS[0],
+    () => BUKIT_JALIL_STOPS.find((s) => s.id === previewStopId) ?? BUKIT_JALIL_STOPS[0],
     [previewStopId]
   );
 
-  // Start with a realistic randomized fare, then smoothly transition to the real average
-  // of logged FairShare rides as more rides are completed on this route.
-  const grab4Stat = stopFareStats.find(
-    (s) => s.stopId === previewStop.id && s.vehicleType === 'grab_4'
-  );
-  const grab6Stat = stopFareStats.find(
-    (s) => s.stopId === previewStop.id && s.vehicleType === 'grab_6'
-  );
-
-  const randomBaseline4 =
-    initialRandomFares[previewStop.id] ??
-    (previewStop.typicalFareMin + previewStop.typicalFareMax) / 2;
-
-  const blendFare = (baseline: number, stat?: StopFareStat): number => {
-    if (!stat || stat.rideCount <= 0 || stat.avgFareRm <= 0) return baseline;
-    // 1–2 rides: smoothly blend toward real data; 3+ rides: pure average of real app rides
-    if (stat.rideCount >= 3) return stat.avgFareRm;
-    return Number(
-      ((baseline + stat.avgFareRm * stat.rideCount) / (1 + stat.rideCount)).toFixed(2)
-    );
-  };
-
-  const baseSoloFare = blendFare(randomBaseline4, grab4Stat);
-  const totalTripFare =
-    riderCount === 6
-      ? blendFare(Number((baseSoloFare * 1.35).toFixed(2)), grab6Stat)
-      : baseSoloFare;
-  const activeRideSampleCount =
-    riderCount === 6
-      ? grab6Stat?.rideCount || grab4Stat?.rideCount || 0
-      : grab4Stat?.rideCount || 0;
-
+  // Typical mid-point fare (6-seater GrabPlus is ~1.35x standard 4-seater fare)
+  const baseSoloFare = (previewStop.typicalFareMin + previewStop.typicalFareMax) / 2;
+  const totalTripFare = riderCount === 6 ? Math.round(baseSoloFare * 1.35) : baseSoloFare;
   const perPersonFare = totalTripFare / riderCount;
   const savedPerRide = Math.max(0, baseSoloFare - perPersonFare);
   const savingsPct = Math.round((savedPerRide / baseSoloFare) * 100);
-  // 4 rides/week across 4 weeks (~16 rides/month)
-  const monthlySavings = savedPerRide * 4 * 4;
-
-  // Most recent unoccupied ride: prefer selected stop & direction, then selected stop,
-  // then the newest open unoccupied ride across FairShare.
-  const featuredOpenLobby = useMemo(() => {
-    const unoccupied = openLobbies.filter((l) => l.seatsFilled < l.maxSeats);
-    if (unoccupied.length === 0) return null;
-    return (
-      unoccupied.find(
-        (l) => l.stopId === previewStop.id && l.direction === previewDir
-      ) ??
-      unoccupied.find((l) => l.stopId === previewStop.id) ??
-      unoccupied[0]
-    );
-  }, [openLobbies, previewStop.id, previewDir]);
-
-  const featuredRoute = featuredOpenLobby
-    ? getRouteEndpoints(
-        featuredOpenLobby.stopId,
-        featuredOpenLobby.direction,
-        featuredOpenLobby.meetingPoint
-      )
-    : null;
-  const featuredMeetingDisplay = featuredOpenLobby
-    ? parseMeetingPoint(featuredOpenLobby.meetingPoint).display
-    : '';
-  const featuredStopMeta = featuredOpenLobby
-    ? getStopById(featuredOpenLobby.stopId)
-    : previewStop;
-  const featuredSeatsLeft = featuredOpenLobby
-    ? Math.max(1, featuredOpenLobby.maxSeats - featuredOpenLobby.seatsFilled)
-    : riderCount;
+  // 4 rides/week across a 14-week APU semester
+  const semesterSavings = savedPerRide * 4 * 14;
 
   return (
     <div
@@ -580,31 +349,25 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
       {/* Responsive Sticky Header */}
       <header className="fs-site-header">
         <div className="fs-header-inner">
-          {/* Left: Brand */}
+          {/* Column 1: Brand Logo */}
           <a
             href="/"
             aria-current="page"
             onClick={(e) => handleLinkClick(e, '/')}
-            className="inline-flex items-center no-underline fs-focus-ring rounded-full min-w-0 py-0.5 justify-self-start"
+            className="inline-flex items-center no-underline fs-focus-ring rounded-xl min-w-0 py-0.5 justify-self-start"
           >
-            <span className="sm:hidden">
-              <BrandMark size="sm" />
-            </span>
-            <span className="hidden sm:inline-flex">
-              <BrandMark size="md" />
-            </span>
+            <BrandMark size="md" />
           </a>
 
-          {/* Center: Desktop pill navigation */}
-          <nav className="hidden lg:flex justify-self-center" aria-label="Primary">
-            <ul className="fs-nav-pill m-0 list-none">
+          {/* Column 2 (Desktop >= 1024px): Centered Pill Navigation */}
+          <nav
+            className="hidden lg:flex items-center justify-center"
+            aria-label="Primary"
+          >
+            <ul className="fs-nav-pill list-none m-0">
               {NAV_LINKS.map((item) => (
                 <li key={item.href}>
-                  <a
-                    href={item.href}
-                    className="fs-nav-link"
-                    onClick={(e) => handleAnchorClick(e, item.href)}
-                  >
+                  <a href={item.href} className="fs-nav-link">
                     {item.label}
                   </a>
                 </li>
@@ -612,30 +375,29 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
             </ul>
           </nav>
 
-          {/* Right: Actions & mobile drawer trigger */}
-          <div className="flex items-center gap-2 justify-self-end">
+          {/* Column 3: Primary CTA + Mobile/Tablet Drawer Trigger */}
+          <div className="flex items-center justify-end gap-2 justify-self-end">
             {!isMobile ? (
               <button
                 type="button"
                 onClick={() => setMobileQrOpen(true)}
-                className="h-9.5 px-4 rounded-full text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer fs-focus-ring transition-all hover:brightness-105 active:scale-[0.97]"
+                className="px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer border-0 fs-focus-ring shadow-sm transition-transform active:scale-[0.98]"
                 style={{
                   backgroundColor: 'var(--brand)',
                   color: 'var(--brand-text)',
-                  boxShadow: '0 2px 10px rgba(5, 150, 105, 0.24)',
                 }}
               >
-                <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-                Open on Mobile
+                <Smartphone className="w-4 h-4" aria-hidden="true" />
+                <span>Open on Mobile</span>
               </button>
             ) : user ? (
               <>
                 <a
                   href="/login"
                   onClick={(e) => handleLinkClick(e, '/login')}
-                  className="hidden sm:inline-flex h-9 px-3.5 rounded-full text-[13px] font-semibold border items-center no-underline fs-focus-ring transition-colors hover:bg-[var(--bg-elevated)]"
+                  className="hidden sm:inline-flex px-3 py-2 rounded-xl text-xs sm:text-sm font-bold border no-underline fs-focus-ring transition-colors"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
+                    backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-primary)',
                   }}
@@ -645,14 +407,13 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 <a
                   href="/app"
                   onClick={(e) => handleLinkClick(e, '/app')}
-                  className="h-9 px-4 rounded-full text-[13px] font-bold inline-flex items-center gap-1.5 no-underline fs-focus-ring transition-all active:scale-[0.97]"
+                  className="px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 no-underline fs-focus-ring transition-transform active:scale-[0.98]"
                   style={{
                     backgroundColor: 'var(--brand)',
                     color: 'var(--brand-text)',
-                    boxShadow: '0 2px 10px rgba(5, 150, 105, 0.24)',
                   }}
                 >
-                  Open App
+                  <span>Open App</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </>
@@ -660,60 +421,62 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
               <a
                 href="/login"
                 onClick={(e) => handleLinkClick(e, '/login')}
-                className="h-9 px-4 rounded-full text-[13px] font-bold inline-flex items-center gap-1.5 no-underline fs-focus-ring transition-all hover:brightness-105 active:scale-[0.97]"
+                className="px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 no-underline fs-focus-ring shadow-sm transition-transform active:scale-[0.98]"
                 style={{
                   backgroundColor: 'var(--brand)',
                   color: 'var(--brand-text)',
-                  boxShadow: '0 2px 10px rgba(5, 150, 105, 0.24)',
                 }}
               >
-                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                Log in
+                <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+                <span>Log in</span>
               </a>
             )}
 
-            {/* Mobile / Tablet right-drawer trigger */}
             <button
               type="button"
-              onClick={openDrawer}
-              className="lg:hidden w-9 h-9 rounded-full border inline-flex items-center justify-center cursor-pointer fs-focus-ring shrink-0 transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.95]"
+              onClick={() => void openMobileDrawer()}
+              className="lg:hidden w-9 h-9 sm:w-auto sm:px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer fs-focus-ring shrink-0"
               style={{
-                backgroundColor: 'var(--bg-surface)',
+                backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
-                boxShadow: '0 1px 2px rgba(15, 31, 24, 0.05)',
               }}
               aria-label="Open navigation menu"
               aria-expanded={drawerOpen}
               aria-controls={drawerId}
             >
-              <Menu className="w-[18px] h-[18px]" aria-hidden="true" />
+              <Menu className="w-4 h-4" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Menu</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Right-Side Slide-In Navigation Drawer */}
+      {/* Right-Side Slide-In Navigation Drawer (Mobile & Tablet < 1024px) */}
       <dialog
         id={drawerId}
         ref={drawerRef}
-        className="fs-drawer"
         aria-label="Navigation menu"
+        className="fs-drawer"
+        onClick={(e) => {
+          if (drawerSheetRef.current && !drawerSheetRef.current.contains(e.target as Node)) {
+            closeMobileDrawer();
+          }
+        }}
       >
         <div ref={drawerScrollerRef} className="fs-drawer-scroller">
-          <nav ref={drawerSheetRef} className="fs-drawer-sheet" aria-label="Mobile navigation">
-            {/* Drawer Header */}
+          <nav ref={drawerSheetRef} className="fs-drawer-sheet p-5" aria-label="Mobile navigation">
             <div
-              className="flex items-center justify-between px-5 py-4 border-b shrink-0"
+              className="flex items-center justify-between gap-3 pb-4 border-b"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <BrandMark size="sm" />
               <button
                 type="button"
                 autoFocus
-                onClick={closeDrawer}
+                onClick={closeMobileDrawer}
                 aria-label="Close navigation menu"
-                className="w-9 h-9 rounded-xl border inline-flex items-center justify-center cursor-pointer fs-focus-ring transition-colors active:scale-[0.95]"
+                className="w-9 h-9 rounded-xl border inline-flex items-center justify-center cursor-pointer fs-focus-ring"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   borderColor: 'var(--border-subtle)',
@@ -724,108 +487,67 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
               </button>
             </div>
 
-            {/* Drawer Navigation Links */}
-            <div className="p-4 flex-1 flex flex-col gap-1">
-              <span
-                className="px-3 pt-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Explore
-              </span>
-              <ul className="m-0 p-0 list-none flex flex-col gap-1">
-                {NAV_LINKS.map((item) => (
-                  <li key={item.href}>
-                    <a
-                      href={item.href}
-                      onClick={(e) => handleAnchorClick(e, item.href)}
-                      className="flex items-center justify-between px-3.5 py-3 rounded-2xl text-[15px] font-semibold no-underline transition-colors hover:bg-[var(--bg-elevated)] active:bg-[var(--brand-soft)] fs-focus-ring"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      <span>{item.label}</span>
-                      <ChevronRight
-                        className="w-4 h-4 shrink-0"
-                        style={{ color: 'var(--text-muted)' }}
-                        aria-hidden="true"
-                      />
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Drawer Bottom Actions */}
-            <div
-              className="mt-auto p-5 border-t flex flex-col gap-2.5 shrink-0 pb-safe"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 45%, var(--bg-surface))',
-              }}
-            >
-              {isMobile ? (
-                user ? (
+            <ul className="list-none m-0 p-0 py-4 flex flex-col gap-1.5 flex-1">
+              {NAV_LINKS.map((item) => (
+                <li key={item.href}>
                   <a
-                    href="/app"
-                    onClick={(e) => handleLinkClick(e, '/app')}
-                    className="w-full py-3 px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 no-underline shadow-sm fs-focus-ring transition-transform active:scale-[0.98]"
-                    style={{
-                      backgroundColor: 'var(--brand)',
-                      color: 'var(--brand-text)',
-                    }}
+                    href={item.href}
+                    onClick={closeMobileDrawer}
+                    className="fs-nav-link w-full py-2.5 px-3.5 text-sm"
                   >
-                    Open App
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    {item.label}
                   </a>
-                ) : (
-                  <>
-                    <a
-                      href="/login"
-                      onClick={(e) => handleLinkClick(e, '/login')}
-                      className="w-full py-3 px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 no-underline shadow-sm fs-focus-ring transition-transform active:scale-[0.98]"
-                      style={{
-                        backgroundColor: 'var(--brand)',
-                        color: 'var(--brand-text)',
-                      }}
-                    >
-                      Log in
-                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                    </a>
-                    <a
-                      href="/login?mode=signup"
-                      onClick={(e) => handleLinkClick(e, '/login?mode=signup')}
-                      className="w-full py-2.5 px-4 rounded-2xl text-sm font-bold flex items-center justify-center no-underline border fs-focus-ring transition-colors"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      Create account
-                    </a>
-                  </>
-                )
-              ) : (
+                </li>
+              ))}
+            </ul>
+
+            <div
+              className="pt-4 border-t flex flex-col gap-2"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              {!isMobile ? (
                 <button
                   type="button"
                   onClick={() => {
-                    closeDrawerImmediate();
+                    closeMobileDrawer();
                     setMobileQrOpen(true);
                   }}
-                  className="w-full py-3 px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-sm fs-focus-ring transition-transform active:scale-[0.98]"
+                  className="w-full py-3 px-4 rounded-xl text-sm font-extrabold border-0 flex items-center justify-center gap-2 cursor-pointer fs-focus-ring"
                   style={{
                     backgroundColor: 'var(--brand)',
                     color: 'var(--brand-text)',
                   }}
                 >
                   <Smartphone className="w-4 h-4" aria-hidden="true" />
-                  Open on Mobile
+                  <span>Open on Phone</span>
                 </button>
+              ) : user ? (
+                <a
+                  href="/app"
+                  onClick={(e) => handleLinkClick(e, '/app')}
+                  className="w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 no-underline fs-focus-ring"
+                  style={{
+                    backgroundColor: 'var(--brand)',
+                    color: 'var(--brand-text)',
+                  }}
+                >
+                  <span>Open FairShare App</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </a>
+              ) : (
+                <a
+                  href="/login"
+                  onClick={(e) => handleLinkClick(e, '/login')}
+                  className="w-full py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 no-underline fs-focus-ring"
+                  style={{
+                    backgroundColor: 'var(--brand)',
+                    color: 'var(--brand-text)',
+                  }}
+                >
+                  <LogIn className="w-4 h-4" aria-hidden="true" />
+                  <span>Log in with APU ID</span>
+                </a>
               )}
-              <p
-                className="text-[11px] text-center m-0 pt-1"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                APU students only · Verify TP badges before boarding
-              </p>
             </div>
           </nav>
         </div>
@@ -853,14 +575,14 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
 
               <h1 className="text-[1.9rem] sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] text-balance m-0">
                 Skip the 30-min shuttle queue.{' '}
-                <span style={{ color: 'var(--brand)' }}>Split any ride 4 ways.</span>
+                <span style={{ color: 'var(--brand)' }}>Split a Grab 4 ways.</span>
               </h1>
 
               <p
                 className="text-[15px] sm:text-lg leading-relaxed m-0 max-w-md"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Pool Grab, Bolt, AirAsia Move &amp; Maxim rides to or from APU with verified students for{' '}
+                Share a Grab to or from APU with verified students for{' '}
                 <strong
                   className="font-mono-num font-bold whitespace-nowrap"
                   style={{ color: 'var(--brand)' }}
@@ -965,8 +687,8 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {[
-                  'TP Number Verified Only',
-                  `${HOMEPAGE_STOPS.length} Preset Stops + Map Pin`,
+                  'TP0XXXXX Verified Only',
+                  `${BUKIT_JALIL_STOPS.length} APU & Nearby Stops`,
                   'Ladies-Only Option',
                   'DuitNow & TnG Split',
                 ].map((label) => (
@@ -1086,7 +808,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   role="group"
                   aria-label="Choose a pickup stop"
                 >
-                  {HOMEPAGE_STOPS.map((stop) => {
+                  {BUKIT_JALIL_STOPS.filter((s) => s.id !== 'apu-main').map((stop) => {
                     const active = stop.id === previewStop.id;
                     return (
                       <button
@@ -1120,7 +842,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   <div className="flex items-center justify-between gap-2 text-xs font-bold">
                     <span style={{ color: 'var(--text-secondary)' }}>Split Grab across</span>
                     <span className="font-mono-num" style={{ color: 'var(--brand)' }}>
-                      {riderCount === 6 ? '6-Seater' : `${riderCount} of 4 Seats`}
+                      {riderCount === 6 ? '6-Seater GrabPlus' : `${riderCount} of 4 Seats`}
                     </span>
                   </div>
                   <div
@@ -1173,9 +895,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                     </div>
                     <div className="text-[11px] sm:text-xs opacity-90 pt-0.5">
                       vs <span className="line-through font-mono-num">{formatRm(baseSoloFare)}</span>{' '}
-                      {activeRideSampleCount >= 3
-                        ? `avg (${activeRideSampleCount} rides)`
-                        : 'solo Grab'}
+                      solo Grab
                     </div>
                   </div>
 
@@ -1186,14 +906,14 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                     <div className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white/20">
                       Save {savingsPct}%
                     </div>
-                    <div className="text-[11px] sm:text-xs opacity-90">Est. monthly savings</div>
+                    <div className="text-[11px] sm:text-xs opacity-90">Est. semester savings</div>
                     <div className="text-base sm:text-lg font-extrabold font-mono-num leading-tight">
-                      ~{formatRm(monthlySavings)}
+                      ~{formatRm(semesterSavings)}
                     </div>
                   </div>
                 </div>
 
-                {/* Most Recent Unoccupied Ride Card */}
+                {/* Mini Sample Ride Lobby Card */}
                 <div
                   className="rounded-2xl p-3.5 sm:p-4 border flex flex-col gap-3 min-w-0"
                   style={{
@@ -1204,54 +924,29 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {featuredOpenLobby ? (
-                          <>
-                            <span
-                              className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                              style={{
-                                backgroundColor: 'var(--brand-soft)',
-                                color: 'var(--brand)',
-                              }}
-                            >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full animate-pulse"
-                                style={{ backgroundColor: 'var(--brand)' }}
-                                aria-hidden="true"
-                              />
-                              Live Open Ride
-                            </span>
-                            <span
-                              className="text-[10px] font-mono-num font-bold"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              #{featuredOpenLobby.shortCode}
-                            </span>
-                          </>
-                        ) : (
-                          <span
-                            className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                            style={{
-                              backgroundColor: 'var(--amber-soft)',
-                              color: 'var(--amber)',
-                            }}
-                          >
-                            Bus ~{featuredStopMeta.typicalBusWaitMins}m wait · No open ride yet
-                          </span>
-                        )}
+                        <span
+                          className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                          style={{
+                            backgroundColor: 'var(--amber-soft)',
+                            color: 'var(--amber)',
+                          }}
+                        >
+                          Bus delayed · ~{previewStop.typicalBusWaitMins}m wait
+                        </span>
+                        <span
+                          className="text-[10px] font-mono-num font-bold"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          #BJ4K9A
+                        </span>
                       </div>
                       <div
-                        key={
-                          featuredOpenLobby
-                            ? `live-${featuredOpenLobby.shortCode}`
-                            : `${previewStop.id}-${previewDir}`
-                        }
+                        key={`${previewStop.id}-${previewDir}`}
                         className="text-sm font-extrabold mt-1.5 truncate fs-preview-content-enter"
                       >
-                        {featuredRoute
-                          ? `${featuredRoute.pickup} → ${featuredRoute.dropoff}`
-                          : previewDir === 'to_apu'
-                            ? `${previewStop.name} → ${APU_CAMPUS.shortName}`
-                            : `${APU_CAMPUS.shortName} → ${previewStop.name}`}
+                        {previewDir === 'to_apu'
+                          ? `${previewStop.name} → ${APU_CAMPUS.shortName}`
+                          : `${APU_CAMPUS.shortName} → ${previewStop.name}`}
                       </div>
                       <div
                         className="text-xs flex items-center gap-1 mt-0.5 truncate"
@@ -1259,18 +954,12 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                       >
                         <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span
-                          key={
-                            featuredOpenLobby
-                              ? `meet-${featuredOpenLobby.shortCode}`
-                              : `pickup-${previewStop.id}-${previewDir}`
-                          }
+                          key={`pickup-${previewStop.id}-${previewDir}`}
                           className="truncate fs-preview-content-enter"
                         >
-                          {featuredOpenLobby
-                            ? featuredMeetingDisplay
-                            : previewDir === 'to_apu'
-                              ? previewStop.defaultMeetingPoint
-                              : previewStop.campusPickupPoint}
+                          {previewDir === 'to_apu'
+                            ? previewStop.defaultMeetingPoint
+                            : previewStop.campusPickupPoint}
                         </span>
                       </div>
                     </div>
@@ -1282,85 +971,50 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                         color: 'var(--brand)',
                       }}
                     >
-                      {featuredOpenLobby
-                        ? `${featuredSeatsLeft} ${featuredSeatsLeft === 1 ? 'seat' : 'seats'} left`
-                        : `${riderCount} seats open`}
+                      1 seat left
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {featuredOpenLobby ? (
-                        <>
-                          {featuredOpenLobby.riderInitials.slice(0, 4).map((init, idx) => (
-                            <span
-                              key={`${init}-${idx}`}
-                              className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border-strong)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              {init}
-                            </span>
-                          ))}
-                          <span
-                            className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
-                            style={{
-                              borderColor: 'var(--brand)',
-                              color: 'var(--brand)',
-                            }}
-                          >
-                            +{featuredSeatsLeft}
-                          </span>
-                          <span
-                            className="text-[11px] font-semibold ml-0.5"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {featuredOpenLobby.departureLabel}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span
-                            className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
-                            style={{
-                              borderColor: 'var(--brand)',
-                              color: 'var(--brand)',
-                            }}
-                          >
-                            +{riderCount}
-                          </span>
-                          <span
-                            className="text-[11px] font-semibold ml-0.5"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            Be the first to open a ride
-                          </span>
-                        </>
-                      )}
+                      {['KR', 'AS', 'DO'].map((init) => (
+                        <span
+                          key={init}
+                          className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {init}
+                        </span>
+                      ))}
+                      <span
+                        className="w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center border border-dashed"
+                        style={{
+                          borderColor: 'var(--brand)',
+                          color: 'var(--brand)',
+                        }}
+                      >
+                        +1
+                      </span>
+                      <span
+                        className="text-[11px] font-semibold ml-0.5"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Leaving in 5 mins
+                      </span>
                     </div>
 
                     {isMobile ? (
                       <a
-                        href={
-                          featuredOpenLobby && user
-                            ? `/app?join=${featuredOpenLobby.shortCode}`
-                            : '/login'
-                        }
-                        onClick={(e) =>
-                          handleLinkClick(
-                            e,
-                            featuredOpenLobby && user
-                              ? `/app?join=${featuredOpenLobby.shortCode}`
-                              : '/login'
-                          )
-                        }
+                        href="/login"
+                        onClick={(e) => handleLinkClick(e, '/login')}
                         className="text-xs font-extrabold inline-flex items-center gap-1 no-underline fs-focus-ring rounded-lg px-1"
                         style={{ color: 'var(--brand)' }}
                       >
-                        {featuredOpenLobby ? 'Join ride' : 'Start ride'}
+                        Join ride
                         <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                       </a>
                     ) : (
@@ -1382,7 +1036,6 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
 
           <a
             href="#how-it-works"
-            onClick={(e) => handleAnchorClick(e, '#how-it-works')}
             className="hidden lg:inline-flex items-center gap-1.5 text-xs font-bold no-underline fs-focus-ring rounded-full px-3 py-1.5 absolute bottom-5 left-1/2 -translate-x-1/2 transition-colors"
             style={{ color: 'var(--text-muted)' }}
           >
@@ -1405,7 +1058,7 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
             {[
               { value: '~RM 3.00', label: 'Typical per-student Grab split' },
               {
-                value: `${HOMEPAGE_STOPS.length} Stops`,
+                value: `${BUKIT_JALIL_STOPS.length} Stops`,
                 label: 'APU, Bukit Jalil, Sri Petaling & Serdang',
               },
               { value: '100% APU', label: 'Verified @mail.apu.edu.my & TP ID' },
@@ -1503,19 +1156,19 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 Preset Campus Routes
               </span>
               <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight m-0">
-                All {HOMEPAGE_STOPS.length} preset stops, to &amp; from APU.
+                All {BUKIT_JALIL_STOPS.length} APU & nearby stops, both directions.
               </h2>
               <p
                 className="text-sm sm:text-base m-0 leading-relaxed pt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Covering Bukit Jalil, Sri Petaling, and Seri Kembangan with preset Grab pins and
-                live bus-delay pulses — plus custom map pinning inside the app.
+                Covering APU Campus, Bukit Jalil, Sri Petaling, Seri Kembangan, and any nearby
+                pickup spot with preset Grab pins and live bus-delay pulses.
               </p>
             </div>
 
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-              {HOMEPAGE_STOPS.map((stop) => {
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+              {BUKIT_JALIL_STOPS.map((stop) => {
                 const splitMin = (stop.typicalFareMin / 4).toFixed(2);
                 const splitMax = (stop.typicalFareMax / 4).toFixed(2);
                 return (
@@ -1740,32 +1393,23 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
         {/* Final Call to Action */}
         <section className="max-w-6xl mx-auto px-5 sm:px-6 py-10 sm:py-16">
           <div
-            className="rounded-3xl p-6 sm:p-10 lg:p-12 text-white relative overflow-hidden flex flex-col lg:flex-row lg:items-center justify-between gap-6 sm:gap-8 shadow-xl"
+            className="rounded-3xl p-6 sm:p-10 lg:p-12 text-white relative overflow-hidden flex flex-col lg:flex-row lg:items-center justify-between gap-6 sm:gap-8"
             style={{
               background: 'linear-gradient(135deg, #059669 0%, #047857 55%, #064e3b 100%)',
             }}
           >
-            {/* Subtle decorative glow */}
-            <div
-              className="absolute -top-20 -right-16 w-72 h-72 rounded-full pointer-events-none opacity-25"
-              style={{
-                background: 'radial-gradient(circle, #6ee7b7 0%, transparent 70%)',
-              }}
-              aria-hidden="true"
-            />
-
-            <div className="max-w-lg flex flex-col items-start gap-3 relative z-10 min-w-0">
-              <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold tracking-wide px-3 py-1 rounded-full bg-white/15 border border-white/15 whitespace-nowrap">
+            <div className="max-w-xl flex flex-col items-start gap-3.5 relative z-10 min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-white/15">
                 <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Mobile PWA · iOS &amp; Android
-              </span>
-              <h2 className="text-[1.6rem] sm:text-4xl font-extrabold tracking-tight text-balance m-0 leading-[1.15]">
-                Stop paying RM 14 solo for a 3 km ride.
+                Mobile-Only PWA · Add to Home Screen on iOS & Android
+              </div>
+              <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-balance m-0 leading-tight">
+                Ready to stop paying RM 14 solo for a 3 km campus ride?
               </h2>
-              <p className="text-[13.5px] sm:text-base text-white/85 m-0 leading-relaxed max-w-md">
+              <p className="text-sm sm:text-base opacity-90 m-0 leading-relaxed">
                 {isMobile
-                  ? 'Sign in with your APU email to join or host your next shared Grab to campus.'
-                  : 'Scan the QR code on your phone to open FairShare and add it to your home screen.'}
+                  ? 'Log in with your APU student email and TP ID to join or start your next shared Grab to campus.'
+                  : 'Scan the QR code with your phone camera to open FairShare on mobile, verify your APU ID, and add it to your home screen.'}
               </p>
             </div>
 
@@ -1781,15 +1425,17 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                       color: '#064e3b',
                     }}
                   >
+                    <LogIn className="w-4 h-4" aria-hidden="true" />
                     Log in now
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </a>
                   <a
                     href="/login?mode=signup"
                     onClick={(e) => handleLinkClick(e, '/login?mode=signup')}
-                    className="px-5 py-3.5 rounded-2xl text-sm sm:text-base font-bold inline-flex items-center justify-center no-underline border border-white/25 bg-white/10 hover:bg-white/15 text-white fs-focus-ring transition-colors"
+                    className="px-5 py-3.5 rounded-2xl text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 no-underline border border-white/30 bg-white/10 text-white fs-focus-ring"
                   >
-                    Create account
+                    <Users className="w-4 h-4" aria-hidden="true" />
+                    Verify APU ID
                   </a>
                 </>
               ) : (
@@ -1819,140 +1465,53 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="max-w-6xl mx-auto px-5 sm:px-6 pt-8 pb-7 sm:pt-14 sm:pb-10">
-          <div className="grid grid-cols-2 md:grid-cols-[1.4fr_1fr_1fr_1fr] gap-x-6 sm:gap-x-8 gap-y-7 md:gap-y-10 items-start">
-            {/* Brand Column */}
-            <div className="col-span-2 md:col-span-1 flex flex-col items-start gap-2">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 py-7 sm:py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 sm:gap-4">
+          <BrandMark size="sm"/>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold">
+            {NAV_LINKS.map((item) => (
               <a
-                href="/"
-                onClick={(e) => handleLinkClick(e, '/')}
-                className="inline-flex items-center no-underline fs-focus-ring rounded-xl"
+                key={item.href}
+                href={item.href}
+                className="no-underline hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
               >
-                <BrandMark size="md" trademark />
+                {item.label}
               </a>
-              <p
-                className="text-[13px] leading-relaxed m-0 md:max-w-[230px]"
-                style={{ color: 'var(--text-muted)' }}
+            ))}
+            {isMobile ? (
+              <a
+                href="/login"
+                onClick={(e) => handleLinkClick(e, '/login')}
+                className="no-underline font-extrabold hover:underline"
+                style={{ color: 'var(--brand)' }}
               >
-                Split Grab fares with verified APU students.
-              </p>
-            </div>
-
-            {/* Explore Links */}
-            <div className="flex flex-col gap-2.5 md:gap-3 md:pt-1">
-              <span
-                className="text-[11px] font-bold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--text-muted)' }}
+                Log in
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileQrOpen(true)}
+                className="font-extrabold hover:underline cursor-pointer bg-transparent border-0 p-0 text-xs"
+                style={{ color: 'var(--brand)' }}
               >
-                Explore
-              </span>
-              <ul className="m-0 p-0 list-none flex flex-col gap-2 md:gap-2.5 text-[13px] font-medium">
-                {NAV_LINKS.map((item) => (
-                  <li key={item.href}>
-                    <a
-                      href={item.href}
-                      onClick={(e) => handleAnchorClick(e, item.href)}
-                      className="no-underline transition-colors text-[var(--text-secondary)] hover:text-[var(--brand)] fs-focus-ring rounded"
-                    >
-                      {item.label}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Top Stops (desktop 4-column balance; stops are already shown above on mobile) */}
-            <div className="hidden md:flex flex-col gap-3 pt-1">
-              <span
-                className="text-[11px] font-bold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Top Stops
-              </span>
-              <ul className="m-0 p-0 list-none flex flex-col gap-2.5 text-[13px] font-medium">
-                {HOMEPAGE_STOPS.slice(0, 4).map((stop) => (
-                  <li key={stop.id}>
-                    <a
-                      href="#stops"
-                      onClick={(e) => handleAnchorClick(e, '#stops')}
-                      className="no-underline transition-colors text-[var(--text-secondary)] hover:text-[var(--brand)] fs-focus-ring rounded"
-                    >
-                      {stop.shortName}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Legal & Support */}
-            <div className="flex flex-col gap-2.5 md:gap-3 md:pt-1">
-              <span
-                className="text-[11px] font-bold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Legal &amp; Help
-              </span>
-              <ul className="m-0 p-0 list-none flex flex-col gap-2 md:gap-2.5 text-[13px] font-medium">
-                {(
-                  [
-                    { id: 'safety', label: 'Safety Guidelines' },
-                    { id: 'privacy', label: 'Privacy Policy' },
-                    { id: 'terms', label: 'Terms of Use' },
-                    { id: 'contact', label: 'Contact' },
-                  ] as const
-                ).map((doc) => (
-                  <li key={doc.id}>
-                    <button
-                      type="button"
-                      onClick={() => setActiveDoc(doc.id)}
-                      className="font-medium cursor-pointer bg-transparent border-0 p-0 text-[13px] transition-colors text-[var(--text-secondary)] hover:text-[var(--brand)] fs-focus-ring rounded text-left"
-                    >
-                      {doc.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          <div
-            className="mt-7 pt-4 sm:mt-10 sm:pt-6 border-t flex flex-row items-center justify-between gap-2 text-xs"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-muted)',
-            }}
-          >
-            <span className="hidden sm:inline">FairShare™</span>
-            <span>Verify TP student badges before boarding</span>
+                Open on Mobile
+              </button>
+            )}
           </div>
         </div>
-      </footer>
 
-      {/* Legal / Info Modal (Safety, Privacy, Terms, Contact) */}
-      <ModalDialog
-        open={activeDoc !== null}
-        onClose={() => setActiveDoc(null)}
-        title={activeDoc ? FOOTER_DOCS[activeDoc].title : ''}
-        subtitle={activeDoc ? FOOTER_DOCS[activeDoc].subtitle : undefined}
-      >
-        {activeDoc && (
-          <div className="flex flex-col gap-4">
-            {FOOTER_DOCS[activeDoc].sections.map((sec) => (
-              <div key={sec.heading} className="flex flex-col gap-1">
-                <h2 className="text-sm font-bold m-0" style={{ color: 'var(--text-primary)' }}>
-                  {sec.heading}
-                </h2>
-                <p
-                  className="text-xs leading-relaxed m-0"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {sec.body}
-                </p>
-              </div>
-            ))}
-          </div>
-        )}
-      </ModalDialog>
+        <div
+          className="border-t px-5 sm:px-6 py-4 text-center text-[11px] flex items-center justify-center gap-1.5"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+          <span>Student-only campus ride sharing · Always verify TP student badges before boarding</span>
+        </div>
+      </footer>
 
       {/* Desktop / Laptop "Open on Phone" QR Modal */}
       <ModalDialog

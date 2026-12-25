@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Clock, Compass, Ticket, User } from 'lucide-react';
+import { Bell, Clock, Compass, MapPin, Ticket, User, X } from 'lucide-react';
 import { AuthView } from './components/AuthView';
 import { BrandMark } from './components/BrandMark';
 import { CreateRideModal } from './components/CreateRideModal';
@@ -13,6 +13,7 @@ import { QrShareModal } from './components/QrShareModal';
 import { RideLobbyView } from './components/RideLobbyView';
 import { RiderAvatar } from './components/RiderAvatar';
 import { StopFeedView } from './components/StopFeedView';
+import { getStopById } from './data/stops';
 import { useIsMobileDevice } from './hooks/useIsMobileDevice';
 import { dataService } from './lib/dataService';
 import {
@@ -23,18 +24,34 @@ import {
   loadStoredLobbyActivity,
   saveStoredLobbyActivity,
 } from './lib/lobbyActivity';
+import {
+  buildBusStopAlert,
+  dispatchBusStopNotification,
+  findNearestBusStop,
+  getNotificationPermissionState,
+  isStopAlertOnCooldown,
+  loadStopAlertsEnabled,
+  markStopAlertNotified,
+  saveStopAlertsEnabled,
+  type BrowserNotificationPermission,
+  type BusStopAlertPayload,
+  type NearbyStopMatch,
+} from './lib/stopProximityAlerts';
 import { needsOnboarding } from './lib/utils';
 import { runViewTransition, type TransitionDirection } from './lib/viewTransition';
 import type {
   CreateLobbyInput,
   CustomSpotLocation,
   Direction,
+  FareSpotQuote,
   RideLobby,
   RideMessage,
+  RideProvider,
   StopPulseStatus,
   StopReport,
   StudentProfile,
   ThemePreference,
+  VehicleType,
 } from './types';
 
 type NavTab = 'stops' | 'rides' | 'profile';
@@ -120,8 +137,17 @@ export function App() {
 
   const [lobbies, setLobbies] = useState<RideLobby[]>([]);
   const [reports, setReports] = useState<StopReport[]>([]);
+  const [fareQuotes, setFareQuotes] = useState<FareSpotQuote[]>([]);
   const [activeLobbyId, setActiveLobbyId] = useState<string | null>(null);
   const [activeMessages, setActiveMessages] = useState<RideMessage[]>([]);
+  const [activeLobbyMedia, setActiveLobbyMedia] = useState<{
+    lobbyId: string;
+    fareScreenshotUrl: string;
+    hostPaymentHandle: string;
+    receiptsByUserId: Record<string, string>;
+    selfieVerifiedByUserId: Record<string, boolean>;
+    lastActivityAt?: string;
+  } | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [joinCodeOpen, setJoinCodeOpen] = useState(false);
@@ -144,6 +170,31 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('join')?.trim().toUpperCase() || null;
   });
+  const [pendingStopAction, setPendingStopAction] = useState<{
+    stopId: string;
+    direction: Direction;
+    action: 'create';
+  } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const stop = params.get('stop')?.trim();
+    const action = params.get('action')?.trim();
+    const dir = params.get('dir') === 'from_apu' ? 'from_apu' : 'to_apu';
+    if (stop && action === 'create') {
+      return { stopId: stop, direction: dir, action: 'create' };
+    }
+    return null;
+  });
+
+  // Bus Stop Proximity Alerts (geofence + PWA notifications)
+  const [stopAlertsEnabled, setStopAlertsEnabled] = useState<boolean>(() =>
+    loadStopAlertsEnabled()
+  );
+  const [notificationPermission, setNotificationPermission] =
+    useState<BrowserNotificationPermission>(() => getNotificationPermissionState());
+  const [locationAlertStatus, setLocationAlertStatus] = useState<
+    'idle' | 'watching' | 'denied' | 'unsupported'
+  >('idle');
+  const [nearbyStopAlert, setNearbyStopAlert] = useState<BusStopAlertPayload | null>(null);
 
   const [theme, setTheme] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemePreference | null;
@@ -277,7 +328,7 @@ export function App() {
     } else if (isAppRoute) {
       document.title = 'FairShare — Live Bukit Jalil Stops';
     } else {
-      document.title = 'FairShare — APU Ride Sharing (Grab, Bolt, AirAsia Move, Maxim)';
+      document.title = 'FairShare — APU Ride Sharing (Grab, Bolt, inDrive, AirAsia Move, Maxim)';
     }
   }, [isLoginRoute, isOnboardingRoute, isAppRoute]);
 
@@ -363,50 +414,110 @@ export function App() {
     };
   }, []);
 
+  const userId = user?.id ?? null;
+  const activeLobbyIdRef = useRef<string | null>(activeLobbyId);
+  activeLobbyIdRef.current = activeLobbyId;
+  const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
+
   const refreshData = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
     try {
-      const [nextLobbies, nextReports, freshProfile] = await Promise.all([
+      const currentLobbyId = activeLobbyIdRef.current;
+      const [nextLobbies, nextReports, nextQuotes] = await Promise.all([
         dataService.fetchLobbies(),
         dataService.fetchStopReports(),
-        dataService.getCurrentUser(),
+        dataService.fetchFareQuotes(),
       ]);
       setLobbies(nextLobbies);
       setReports(nextReports);
-      if (freshProfile) setUser(freshProfile);
+      setFareQuotes(nextQuotes);
 
-      if (activeLobbyId) {
-        const msgs = await dataService.fetchMessages(activeLobbyId);
+      if (currentLobbyId) {
+        const [msgs, media] = await Promise.all([
+          dataService.fetchMessages(currentLobbyId),
+          dataService.fetchLobbyMedia(currentLobbyId),
+        ]);
         setActiveMessages(msgs);
+        setActiveLobbyMedia({ lobbyId: currentLobbyId, ...media });
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to sync rides.');
+    } finally {
+      refreshInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refreshData();
+      }
     }
-  }, [user, activeLobbyId, showToast]);
+  }, [userId, showToast]);
 
-  // Initial load & Realtime subscription when authenticated
+  // Initial load & debounced Realtime subscription (keyed ONLY to userId to prevent re-subscribe loops)
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     void refreshData();
+    let debounceTimer: number | null = null;
     const unsubscribe = dataService.subscribeRealtime(() => {
-      void refreshData();
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void refreshData();
+      }, 450);
     });
-    return unsubscribe;
-  }, [user, refreshData]);
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [userId, refreshData]);
 
-  // Fetch messages when entering a lobby
+  // Fetch messages & heavy media (screenshot, host QR, receipts) ONLY for the single opened lobby
   useEffect(() => {
-    if (!user || !activeLobbyId) {
+    if (!userId || !activeLobbyId) {
       setActiveMessages([]);
+      setActiveLobbyMedia(null);
       return;
     }
-    dataService.fetchMessages(activeLobbyId).then(setActiveMessages).catch(() => {});
-  }, [user, activeLobbyId]);
+    let cancelled = false;
+    Promise.all([
+      dataService.fetchMessages(activeLobbyId),
+      dataService.fetchLobbyMedia(activeLobbyId),
+    ])
+      .then(([msgs, media]) => {
+        if (cancelled) return;
+        setActiveMessages(msgs);
+        setActiveLobbyMedia({ lobbyId: activeLobbyId, ...media });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, activeLobbyId]);
 
-  const activeLobby = useMemo(
-    () => lobbies.find((l) => l.id === activeLobbyId) ?? null,
-    [lobbies, activeLobbyId]
-  );
+  const activeLobby = useMemo(() => {
+    const base = lobbies.find((l) => l.id === activeLobbyId) ?? null;
+    if (!base) return null;
+    if (!activeLobbyMedia || activeLobbyMedia.lobbyId !== base.id) return base;
+    return {
+      ...base,
+      fareScreenshotUrl: activeLobbyMedia.fareScreenshotUrl || base.fareScreenshotUrl,
+      lastActivityAt: activeLobbyMedia.lastActivityAt || base.lastActivityAt,
+      participants: base.participants.map((p) => ({
+        ...p,
+        paymentHandle: p.isHost
+          ? activeLobbyMedia.hostPaymentHandle || p.paymentHandle
+          : p.paymentHandle,
+        paymentReceiptUrl:
+          activeLobbyMedia.receiptsByUserId[p.userId] || p.paymentReceiptUrl || '',
+        hasSelfieBadge:
+          Boolean(activeLobbyMedia.selfieVerifiedByUserId[p.userId]) || Boolean(p.hasSelfieBadge),
+      })),
+    };
+  }, [lobbies, activeLobbyId, activeLobbyMedia]);
 
   // Track any state changes on active hosted rides (joins, status, ready/paid, booking edits)
   useEffect(() => {
@@ -678,6 +789,19 @@ export function App() {
     showToast('Thanks! Bus alert shared (expires in 10 mins).');
   };
 
+  const handleSpotFare = async (input: {
+    stopId: string;
+    direction: Direction;
+    rideProvider: RideProvider;
+    vehicleType: VehicleType;
+    fareRm: number;
+  }) => {
+    if (!user) return;
+    await dataService.submitFareQuote(user, input);
+    await refreshData();
+    showToast(`Live fare spotted (RM ${input.fareRm.toFixed(2)})!`);
+  };
+
   const handleSignOut = async () => {
     await dataService.signOut();
     setUser(null);
@@ -701,6 +825,231 @@ export function App() {
         l.participants.some((p) => p.userId === user.id)
     ).length;
   }, [lobbies, user]);
+
+  // Keep latest user, lobbies & active count in refs for the geolocation watcher
+  const userRef = useRef(user);
+  userRef.current = user;
+  const lobbiesRef = useRef(lobbies);
+  lobbiesRef.current = lobbies;
+  const myActiveCountRef = useRef(myActiveCount);
+  myActiveCountRef.current = myActiveCount;
+
+  // Handle ?stop=...&dir=...&action=create deep links from bus-stop notifications
+  useEffect(() => {
+    if (!user || requiresOnboarding || !pendingStopAction) return;
+    const action = pendingStopAction;
+    setPendingStopAction(null);
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete('stop');
+    url.searchParams.delete('dir');
+    url.searchParams.delete('action');
+    window.history.replaceState({}, '', url.toString());
+
+    setSelectedStopId(action.stopId);
+    setDirection(action.direction);
+    setActiveLobbyId(null);
+    setTab('stops');
+    if (action.action === 'create') {
+      setCreateOpen(true);
+    }
+  }, [user, requiresOnboarding, pendingStopAction]);
+
+  const handleBusStopAlertAction = useCallback(
+    async (alert: BusStopAlertPayload) => {
+      setNearbyStopAlert(null);
+      setSelectedStopId(alert.stopId);
+      setDirection(alert.direction);
+
+      if (alert.hasOpenLobby && alert.lobby) {
+        const liveMatch =
+          lobbiesRef.current.find((l) => l.id === alert.lobby?.id) ?? alert.lobby;
+        if (!userRef.current) return;
+        const alreadyIn = liveMatch.participants.some(
+          (p) => p.userId === userRef.current?.id
+        );
+        if (alreadyIn) {
+          openLobby(liveMatch.id);
+          return;
+        }
+        setJoiningId(liveMatch.id);
+        try {
+          await dataService.joinLobby(userRef.current, liveMatch.id);
+          await refreshData();
+          openLobby(liveMatch.id);
+          showToast(`Joined seat #${liveMatch.participants.length + 1}!`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Unable to join ride.');
+          setTab('stops');
+        } finally {
+          setJoiningId(null);
+        }
+        return;
+      }
+
+      setActiveLobbyId(null);
+      setTab('stops');
+      setCreateOpen(true);
+    },
+    [openLobby, refreshData, showToast]
+  );
+
+  const triggerBusStopAlert = useCallback(
+    async (match: NearbyStopMatch, options?: { bypassCooldown?: boolean }) => {
+      const currentUser = userRef.current;
+      if (!currentUser) return null;
+
+      const cooldownKey = `${match.stopId}:${match.direction}`;
+      if (!options?.bypassCooldown) {
+        if (myActiveCountRef.current > 0) return null;
+        if (isStopAlertOnCooldown(cooldownKey)) return null;
+        markStopAlertNotified(cooldownKey);
+      }
+
+      const payload = buildBusStopAlert(match, lobbiesRef.current, currentUser);
+      setNearbyStopAlert(payload);
+      await dispatchBusStopNotification(payload, () => {
+        void handleBusStopAlertAction(payload);
+      });
+      return payload;
+    },
+    [handleBusStopAlertAction]
+  );
+
+  // Continuous geolocation watcher when Bus Stop Proximity Alerts are enabled
+  useEffect(() => {
+    if (!isMobile || !user || requiresOnboarding || !stopAlertsEnabled) {
+      setLocationAlertStatus('idle');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setLocationAlertStatus('unsupported');
+      return;
+    }
+
+    setLocationAlertStatus('watching');
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setLocationAlertStatus('watching');
+        const match = findNearestBusStop(pos.coords.latitude, pos.coords.longitude);
+        if (match) {
+          void triggerBusStopAlert(match);
+        }
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationAlertStatus('denied');
+        }
+      },
+      {
+        enableHighAccuracy: false,
+        maximumAge: 30_000,
+        timeout: 15_000,
+      }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [isMobile, user, requiresOnboarding, stopAlertsEnabled, triggerBusStopAlert]);
+
+  const handleToggleStopAlerts = useCallback(
+    async (nextEnabled: boolean) => {
+      if (!nextEnabled) {
+        saveStopAlertsEnabled(false);
+        setStopAlertsEnabled(false);
+        setNearbyStopAlert(null);
+        showToast('Bus stop arrival alerts turned off.');
+        return;
+      }
+
+      // Request OS notification permission right on user gesture
+      let perm = getNotificationPermissionState();
+      if (perm === 'default' && 'Notification' in window) {
+        try {
+          perm = await Notification.requestPermission();
+        } catch {
+          perm = getNotificationPermissionState();
+        }
+      }
+      setNotificationPermission(perm);
+
+      saveStopAlertsEnabled(true);
+      setStopAlertsEnabled(true);
+
+      // Prompt browser location immediately on user gesture and check if already at a stop
+      if ('geolocation' in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            setLocationAlertStatus('watching');
+            const match = findNearestBusStop(pos.coords.latitude, pos.coords.longitude);
+            if (match) {
+              void triggerBusStopAlert(match);
+            }
+          },
+          (err) => {
+            if (err.code === err.PERMISSION_DENIED) {
+              setLocationAlertStatus('denied');
+              showToast('Location permission blocked — enable it in browser settings for stop alerts.');
+            }
+          },
+          { enableHighAccuracy: false, timeout: 10_000, maximumAge: 30_000 }
+        );
+      }
+
+      if (perm === 'denied') {
+        showToast('Stop alerts enabled (in-app only — unblock Notifications in settings for tray alerts).');
+      } else {
+        showToast('Bus stop arrival alerts enabled! We’ll ping you when you reach a stop.');
+      }
+    },
+    [showToast, triggerBusStopAlert]
+  );
+
+  const handleTestStopAlert = useCallback(
+    async (stopIdOverride?: string, dirOverride?: Direction) => {
+      const targetStopId =
+        stopIdOverride && stopIdOverride !== 'other-nearby'
+          ? stopIdOverride
+          : selectedStopId !== 'other-nearby'
+            ? selectedStopId
+            : 'lrt-bj';
+      const targetDir = dirOverride ?? direction;
+      const stop = getStopById(targetStopId);
+
+      // Request notification permission if not yet decided so test fires a real OS notification
+      if ('Notification' in window && Notification.permission === 'default') {
+        try {
+          const perm = await Notification.requestPermission();
+          setNotificationPermission(perm);
+        } catch {
+          // Ignore permission prompt errors
+        }
+      } else {
+        setNotificationPermission(getNotificationPermissionState());
+      }
+
+      const payload = await triggerBusStopAlert(
+        {
+          stopId: stop.id,
+          stopName: stop.shortName,
+          direction: targetDir,
+          distanceMeters: 25,
+          isCampus: false,
+        },
+        { bypassCooldown: true }
+      );
+
+      if (payload) {
+        showToast(
+          payload.hasOpenLobby
+            ? `Test alert sent for ${stop.shortName} (open lobby found!)`
+            : `Test alert sent for ${stop.shortName} (start-lobby prompt!)`
+        );
+      }
+    },
+    [selectedStopId, direction, triggerBusStopAlert, showToast]
+  );
 
   const loginInitialMode = useMemo<'signin' | 'signup'>(() => {
     const params = new URLSearchParams(locationState.search);
@@ -749,6 +1098,87 @@ export function App() {
       >
         {/* Global Toast */}
         {globalToast}
+
+        {/* Interactive Bus Stop Proximity Notification Banner */}
+        {nearbyStopAlert && user && !requiresOnboarding && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(calc(100vw-1.5rem),416px)] rounded-3xl p-4 border shadow-2xl space-y-3"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'color-mix(in srgb, var(--brand) 45%, transparent)',
+              boxShadow: '0 20px 45px -16px rgba(6, 78, 59, 0.35)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 mt-0.5"
+                  style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                >
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <div
+                    className="text-[10.5px] font-extrabold uppercase tracking-wider flex items-center gap-1"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{nearbyStopAlert.stopName}</span>
+                    {nearbyStopAlert.distanceMeters !== undefined && (
+                      <span className="font-mono-num opacity-80">
+                        · {nearbyStopAlert.distanceMeters}m
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-extrabold mt-0.5 leading-snug">
+                    {nearbyStopAlert.body}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setNearbyStopAlert(null)}
+                aria-label="Dismiss bus stop alert"
+                className="w-7 h-7 rounded-full flex items-center justify-center border-0 cursor-pointer shrink-0 fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleBusStopAlertAction(nearbyStopAlert)}
+                className="flex-1 py-2.5 px-3.5 rounded-2xl text-xs font-extrabold border-0 cursor-pointer transition-transform active:scale-[0.98] fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--brand)',
+                  color: 'var(--brand-text)',
+                }}
+              >
+                {nearbyStopAlert.ctaLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNearbyStopAlert(null)}
+                className="py-2.5 px-3.5 rounded-2xl text-xs font-bold border cursor-pointer fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        )}
 
         {initializing ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
@@ -869,6 +1299,7 @@ export function App() {
                   currentUser={user}
                   lobbies={lobbies}
                   reports={reports}
+                  fareQuotes={fareQuotes}
                   selectedStopId={selectedStopId}
                   direction={direction}
                   customSpot={customSpot}
@@ -880,11 +1311,15 @@ export function App() {
                   onOpenCreate={() => setCreateOpen(true)}
                   onOpenJoinCode={() => setJoinCodeOpen(true)}
                   onReportPulse={handleReportPulse}
+                  onSpotFare={handleSpotFare}
                   onRefresh={() => void refreshData()}
                   joiningId={joiningId}
                   pulseCooldownUntil={
                     pulseCooldowns[`${user.id}:${selectedStopId}:${direction}`] ?? null
                   }
+                  stopAlertsEnabled={stopAlertsEnabled}
+                  onEnableStopAlerts={() => void handleToggleStopAlerts(true)}
+                  onTestStopAlert={() => void handleTestStopAlert()}
                 />
               )}
 
@@ -908,6 +1343,11 @@ export function App() {
                   }}
                   onSignOut={handleSignOut}
                   onResetDemo={handleResetDemo}
+                  stopAlertsEnabled={stopAlertsEnabled}
+                  notificationPermission={notificationPermission}
+                  locationAlertStatus={locationAlertStatus}
+                  onToggleStopAlerts={(next) => void handleToggleStopAlerts(next)}
+                  onTestStopAlert={() => void handleTestStopAlert()}
                 />
               )}
             </main>

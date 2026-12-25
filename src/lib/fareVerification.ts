@@ -69,6 +69,11 @@ const PROVIDER_PATTERNS: { id: RideProvider; pattern: RegExp }[] = [
     pattern: /select\s+bolt|\bbolt\b\s*rm|\bbolt\b|listed\s+price\s+includes\s+tolls/i,
   },
   {
+    id: 'indrive',
+    pattern:
+      /\bindrive\b|in\s*drive|offer\s+your\s+fare|find\s+a\s+driver|recommended\s+fare|auto-accept|accept\s+for\s+(?:rm|myr)/i,
+  },
+  {
     id: 'airasia',
     pattern:
       /airasia\s*ride|airasia\s*move|\bairasia\b|\banyride\b|\bxtra\b|select\s+your\s+ride[\s\S]*?(?:pax\s+and\s+\d+\s+bags|see\s+less)/i,
@@ -92,6 +97,7 @@ const RIDE_UI_SIGNALS: RegExp[] = [
   /\bxl\b|\bxtra\b|\banyride\b/i,
   /select\s+your\s+ride|pax\s+and\s+\d+\s+bags|up\s+to\s+\d+\s+passengers|pickup\s+point|\bin\s*cash\b/i,
   /car\s+or\s+taxi/i,
+  /offer\s+your\s+fare|find\s+a\s+driver|recommended\s+fare/i,
   /\d+\s*mins?\s*away|\b\d+\s*min\b/i,
   /\bpickup\b|\bdropoff\b/i,
   /\btolls?\b/i,
@@ -113,6 +119,9 @@ function cleanTierLabel(
   }
   if (detectedProvider === 'bolt') {
     return isSixSeater ? 'XL' : 'Bolt';
+  }
+  if (detectedProvider === 'indrive') {
+    return isSixSeater ? '6-Seater' : 'Ride';
   }
   if (detectedProvider === 'airasia') {
     return isSixSeater ? 'Xtra' : 'Anyride';
@@ -242,7 +251,7 @@ export function parseFareScreenshotText(
       isRideScreen,
       fareOptions: [],
       reason:
-        'No Malaysian RM fare was detected in this image. Please upload a clear screenshot of the fare screen from Grab, Bolt, AirAsia Move, or Maxim.',
+        'No Malaysian RM fare was detected in this image. Please upload a clear screenshot of the fare screen from Grab, Bolt, inDrive, AirAsia Move, or Maxim.',
     };
   }
 
@@ -253,7 +262,7 @@ export function parseFareScreenshotText(
       isRideScreen: false,
       fareOptions,
       reason:
-        'This does not look like a Grab, Bolt, AirAsia Move, or Maxim ride fare screenshot. Please capture the ride selection or booking screen showing the RM fare.',
+        'This does not look like a Grab, Bolt, inDrive, AirAsia Move, or Maxim ride fare screenshot. Please capture the ride selection or booking screen showing the RM fare.',
     };
   }
 
@@ -766,8 +775,9 @@ export async function analyzeFareScreenshot(
   file: File,
   preferredVehicle: VehicleType = 'grab_4'
 ): Promise<FareAnalysisResult> {
-  const [compressed, rawBuffer] = await Promise.all([
-    compressFareScreenshot(file, 1080),
+  const [compressed, storageUrl, rawBuffer] = await Promise.all([
+    compressFareScreenshot(file, 1080, 0.86),
+    compressFareScreenshot(file, 720, 0.68),
     file.arrayBuffer().catch(() => null),
   ]);
 
@@ -872,7 +882,7 @@ export async function analyzeFareScreenshot(
       fareOptions: parsed.fareOptions,
       reason:
         parsed.reason ||
-        'Could not verify this as a valid Grab, Bolt, AirAsia Move, or Maxim fare screenshot.',
+        'Could not verify this as a valid Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.',
       summary: 'Invalid fare screenshot',
       checks,
     };
@@ -894,8 +904,8 @@ export async function analyzeFareScreenshot(
 
   return {
     ok: true,
-    dataUrl: compressed,
-    previewUrl: compressed,
+    dataUrl: storageUrl,
+    previewUrl: storageUrl,
     detectedProvider: parsed.detectedProvider,
     detectedFareRm: parsed.recommendedFareRm,
     fareOptions: parsed.fareOptions,
@@ -1073,8 +1083,9 @@ export async function analyzeBookingScreenshot(
   file: File,
   preferredVehicle: VehicleType = 'grab_4'
 ): Promise<FareAnalysisResult> {
-  const [compressed, rawBuffer] = await Promise.all([
-    compressFareScreenshot(file, 1080),
+  const [compressed, storageUrl, rawBuffer] = await Promise.all([
+    compressFareScreenshot(file, 1080, 0.86),
+    compressFareScreenshot(file, 720, 0.68),
     file.arrayBuffer().catch(() => null),
   ]);
 
@@ -1189,7 +1200,7 @@ export async function analyzeBookingScreenshot(
       detectedProvider: parsed.detectedProvider,
       fareOptions: parsed.fareOptions,
       reason:
-        'Please upload a Grab, Bolt, AirAsia Move, or Maxim booking or fare screenshot.',
+        'Please upload a Grab, Bolt, inDrive, AirAsia Move, or Maxim booking or fare screenshot.',
       summary: 'Invalid screenshot',
       checks,
     };
@@ -1219,8 +1230,8 @@ export async function analyzeBookingScreenshot(
 
   return {
     ok: true,
-    dataUrl: compressed,
-    previewUrl: compressed,
+    dataUrl: storageUrl,
+    previewUrl: storageUrl,
     detectedProvider: parsed.detectedProvider,
     detectedFareRm: parsed.recommendedFareRm,
     fareOptions: parsed.fareOptions,

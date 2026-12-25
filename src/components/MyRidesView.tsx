@@ -276,7 +276,7 @@ export function MyRidesView({
                 className="text-xs leading-relaxed m-0"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Join or start a ride lobby at your stop to split Grab, Bolt, AirAsia Move & Maxim
+                Join or start a ride lobby at your stop to split Grab, Bolt, inDrive, AirAsia Move & Maxim
                 fares.
               </p>
             </div>

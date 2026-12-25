@@ -241,8 +241,9 @@ export async function analyzePaymentReceipt(
   file: File,
   expectedAmountRm: number
 ): Promise<PaymentReceiptAnalysisResult> {
-  const [compressed, rawBuffer] = await Promise.all([
-    compressFareScreenshot(file, 1080),
+  const [compressed, storageUrl, rawBuffer] = await Promise.all([
+    compressFareScreenshot(file, 1080, 0.86),
+    compressFareScreenshot(file, 720, 0.68),
     file.arrayBuffer().catch(() => null),
   ]);
 
@@ -309,8 +310,8 @@ export async function analyzePaymentReceipt(
 
   return {
     ok: true,
-    dataUrl: compressed,
-    previewUrl: compressed,
+    dataUrl: storageUrl,
+    previewUrl: storageUrl,
     detectedAmountRm: parsed.detectedAmountRm,
     detectedBank: parsed.detectedBank,
     summary: parsed.detectedBank

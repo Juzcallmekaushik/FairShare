@@ -30,6 +30,7 @@ import {
   isPaymentQrImage,
   isProfilePhotoImage,
   isValidMalaysiaPhone,
+  LIVE_SELFIE_VERIFIED_TOKEN,
 } from '../lib/utils';
 import { useFormAriaSync } from '../hooks/useFormAriaSync';
 import { BrandMark } from './BrandMark';
@@ -66,12 +67,11 @@ export function OnboardingView({
 }: OnboardingViewProps) {
   const [step, setStep] = useState<StepKey>(() => getInitialStep(profile));
 
-  // Step 1: Live passport face photo
+  // Step 1: One-time live selfie check (stores only "live-verified" in DB, never the image)
   const [avatarUrl, setAvatarUrl] = useState<string>(
-    isProfilePhotoImage(profile.avatarUrl) ? profile.avatarUrl : ''
+    isProfilePhotoImage(profile.avatarUrl) ? LIVE_SELFIE_VERIFIED_TOKEN : ''
   );
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [liveCapture, setLiveCapture] = useState<LiveSelfieResult | null>(null);
 
   // Step 2: DuitNow QR
   const [qrDataUrl, setQrDataUrl] = useState<string>(
@@ -116,11 +116,44 @@ export function OnboardingView({
     return isValidMalaysiaPhone(phoneNumber) && pledgeAccepted;
   };
 
-  const handleLiveSelfieCaptured = (result: LiveSelfieResult) => {
+  const handleLiveSelfieCaptured = async (_result: LiveSelfieResult) => {
     setError(null);
-    setAvatarUrl(result.dataUrl);
-    setLiveCapture(result);
     setCameraOpen(false);
+    setAvatarUrl(LIVE_SELFIE_VERIFIED_TOKEN);
+    // Persist the one-time "live-verified" status immediately (never store the photo itself)
+    setSaving(true);
+    try {
+      const updated = await dataService.updateProfile(profile.id, {
+        avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
+      });
+      onProfileUpdated(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save verification status.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveFaceAndNext = async () => {
+    if (!hasVerifiedFace) {
+      setError('Please complete the one-time live selfie check to continue.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      if (!isProfilePhotoImage(profile.avatarUrl)) {
+        const updated = await dataService.updateProfile(profile.id, {
+          avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
+        });
+        onProfileUpdated(updated);
+      }
+      setStep('qr');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save verification status.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleQrFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -144,26 +177,6 @@ export function OnboardingView({
     } finally {
       setProcessingQr(false);
       e.target.value = '';
-    }
-  };
-
-  const handleSaveFaceAndNext = async () => {
-    if (!hasVerifiedFace) {
-      setError('Please take a live selfie with your camera to continue.');
-      return;
-    }
-    setError(null);
-    setSaving(true);
-    try {
-      if (avatarUrl !== profile.avatarUrl) {
-        const updated = await dataService.updateProfile(profile.id, { avatarUrl });
-        onProfileUpdated(updated);
-      }
-      setStep('qr');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save your face photo.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -199,7 +212,7 @@ export function OnboardingView({
 
     if (!hasVerifiedFace) {
       setStep('face');
-      setError('Please take a verified live selfie first.');
+      setError('Please complete the one-time live selfie verification first.');
       return;
     }
     if (!hasVerifiedQr) {
@@ -207,15 +220,17 @@ export function OnboardingView({
       setError(
         qrAnalysis && !qrAnalysis.ok && qrAnalysis.reason
           ? qrAnalysis.reason
-          : 'Please upload a valid DuitNow QR first.'
+          : 'Please upload a valid DuitNow or Touch ’n Go QR first.'
       );
       return;
     }
     if (!isValidMalaysiaPhone(phoneNumber)) {
+      setStep('safety');
       setError('Enter a valid Malaysian mobile number (e.g. 012-345 6789).');
       return;
     }
     if (!pledgeAccepted) {
+      setStep('safety');
       setError('Please agree to the FairShare Campus Ride Pledge to continue.');
       return;
     }
@@ -223,7 +238,7 @@ export function OnboardingView({
     setSaving(true);
     try {
       const updated = await dataService.updateProfile(profile.id, {
-        avatarUrl,
+        avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
         paymentHandle: qrDataUrl,
         phoneNumber: formatMalaysiaPhone(phoneNumber),
       });
@@ -241,19 +256,19 @@ export function OnboardingView({
 
   const headerCopy: Record<StepKey, { title: string; subtitle: string }> = {
     face: {
-      title: 'Quick live verification',
+      title: 'One-time live verification',
       subtitle:
-        'Confirm you’re a real APU student with a quick live camera check. Used for verification only — never shown as a profile picture.',
+        'Confirm you’re a real APU student once to keep scam accounts out. Your photo is discarded immediately — only your verified status is saved.',
     },
     qr: {
-      title: 'Upload your DuitNow QR',
+      title: 'Upload your DuitNow / TnG QR',
       subtitle:
-        'Add your DuitNow or Touch ’n Go QR screenshot so co-riders can scan and settle Grab splits in seconds.',
+        'Add your Touch ’n Go or DuitNow QR screenshot so co-riders can scan and settle fare splits in seconds.',
     },
     safety: {
       title: 'Final safety check',
       subtitle:
-        'Add your WhatsApp number for pickup coordination and confirm the FairShare Campus Ride Pledge.',
+        'Verify your mobile number (kept strictly private — never shown to other riders) and confirm the Campus Ride Pledge.',
     },
   };
 
@@ -394,85 +409,35 @@ export function OnboardingView({
               >
                 {cameraOpen ? (
                   <LiveSelfieCamera
-                    onCaptured={handleLiveSelfieCaptured}
+                    onCaptured={(res) => void handleLiveSelfieCaptured(res)}
                     onCancel={() => setCameraOpen(false)}
                   />
-                ) : avatarUrl ? (
-                  <>
+                ) : hasVerifiedFace ? (
+                  <div className="py-4 px-2 flex flex-col items-center text-center gap-2.5">
                     <div
-                      className="p-1.5 rounded-[1.35rem] bg-white shadow-sm border"
-                      style={{ borderColor: 'var(--brand)' }}
-                    >
-                      <img
-                        src={avatarUrl}
-                        alt="Preview of your verified live passport-style selfie"
-                        className="w-40 h-50 object-cover object-top rounded-2xl block"
-                      />
-                    </div>
-                    <span
-                      role="status"
-                      aria-live="polite"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold"
-                      style={{ color: 'var(--brand)' }}
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      {liveCapture ? liveCapture.summary : 'Saved face photo ready'}
-                    </span>
-
-                    {liveCapture && (
-                      <div
-                        className="grid grid-cols-2 gap-1.5 w-full"
-                        aria-label="Live selfie verification checks"
-                      >
-                        {liveCapture.checks.map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-xl px-2.5 py-1.5 border flex items-start gap-1.5 text-left"
-                            style={{
-                              backgroundColor: 'var(--brand-soft)',
-                              borderColor: 'color-mix(in srgb, var(--brand) 28%, transparent)',
-                            }}
-                          >
-                            <CheckCircle2
-                              className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                              style={{ color: 'var(--brand)' }}
-                              aria-hidden="true"
-                            />
-                            <div className="min-w-0 leading-tight">
-                              <div
-                                className="text-[11px] font-bold truncate"
-                                style={{ color: 'var(--brand)' }}
-                              >
-                                {item.label}
-                              </div>
-                              <div
-                                className="text-[10px] truncate mt-0.5"
-                                style={{ color: 'var(--text-secondary)' }}
-                              >
-                                {item.detail}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        setCameraOpen(true);
-                      }}
-                      className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring border-0"
+                      className="w-16 h-16 rounded-3xl flex items-center justify-center shadow-sm"
                       style={{
                         backgroundColor: 'var(--brand-soft)',
                         color: 'var(--brand)',
                       }}
                     >
-                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Retake Live Selfie</span>
-                    </button>
-                  </>
+                      <CheckCircle2 className="w-8 h-8" aria-hidden="true" />
+                    </div>
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className="text-sm font-extrabold"
+                      style={{ color: 'var(--brand)' }}
+                    >
+                      Live Identity Verified
+                    </span>
+                    <p
+                      className="text-xs m-0 max-w-[260px] leading-relaxed"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      One-time verification complete — no photo was saved. You won’t need to do this again.
+                    </p>
+                  </div>
                 ) : (
                   <>
                     <button
@@ -552,19 +517,19 @@ export function OnboardingView({
               >
                 <div className="font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
                   <UserCheck className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-                  Live selfie verification
+                  One-time live verification
                 </div>
                 <ul className="m-0 pl-4 space-y-1 text-[11.5px] leading-relaxed">
-                  <li>Live front camera only — gallery uploads and AI portraits are disabled</li>
-                  <li>Center your face inside the oval with good lighting and blink once</li>
-                  <li>Used for identity verification only — never shown as a profile picture</li>
+                  <li>Live front camera only — keeps fake or scam accounts out of APU ride lobbies</li>
+                  <li>Done only once per account — you’ll never be asked to verify again</li>
+                  <li>Your selfie image is never stored or shown; only your verified status is saved</li>
                 </ul>
               </div>
 
               <button
                 type="button"
                 disabled={saving || cameraOpen}
-                onClick={handleSaveFaceAndNext}
+                onClick={() => void handleSaveFaceAndNext()}
                 className="w-full min-h-[52px] py-3.5 px-5 rounded-2xl text-[15px] font-semibold flex items-center justify-center gap-2 transition-transform active:scale-[0.98] cursor-pointer fs-focus-ring"
                 style={{
                   background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
@@ -577,7 +542,7 @@ export function OnboardingView({
                   {cameraOpen
                     ? 'Complete live selfie above...'
                     : saving
-                      ? 'Saving photo...'
+                      ? 'Saving verification...'
                       : 'Continue to DuitNow QR'}
                 </span>
                 {!saving && !cameraOpen && (
@@ -645,7 +610,7 @@ export function OnboardingView({
                             style={{ color: 'var(--text-secondary)' }}
                           >
                             <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-                            Checking DuitNow QR & checksum...
+                            Verifying DuitNow QR...
                           </span>
                         ) : isRejected ? (
                           <div className="flex flex-col items-center gap-1.5 text-center">
@@ -686,58 +651,6 @@ export function OnboardingView({
                                 : 'Saved DuitNow QR ready to scan'}
                             </span>
                           </span>
-                        )}
-
-                        {qrAnalysis && !processingQr && (
-                          <div
-                            className="grid grid-cols-2 gap-1.5 w-full"
-                            aria-label="Payment QR verification checks"
-                          >
-                            {qrAnalysis.checks.map((item) => (
-                              <div
-                                key={item.id}
-                                className="rounded-xl px-2.5 py-1.5 border flex items-start gap-1.5 text-left"
-                                style={{
-                                  backgroundColor: item.passed
-                                    ? 'var(--brand-soft)'
-                                    : 'var(--danger-soft)',
-                                  borderColor: item.passed
-                                    ? 'color-mix(in srgb, var(--brand) 28%, transparent)'
-                                    : 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                                }}
-                              >
-                                {item.passed ? (
-                                  <CheckCircle2
-                                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                                    style={{ color: 'var(--brand)' }}
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <XCircle
-                                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                                    style={{ color: 'var(--danger)' }}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <div className="min-w-0 leading-tight">
-                                  <div
-                                    className="text-[11px] font-bold truncate"
-                                    style={{
-                                      color: item.passed ? 'var(--brand)' : 'var(--danger)',
-                                    }}
-                                  >
-                                    {item.label}
-                                  </div>
-                                  <div
-                                    className="text-[10px] truncate mt-0.5"
-                                    style={{ color: 'var(--text-secondary)' }}
-                                  >
-                                    {item.detail}
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
                         )}
                       </div>
 
@@ -852,17 +765,23 @@ export function OnboardingView({
               className="flex flex-col gap-4"
               noValidate
             >
-              {/* Malaysian Mobile / WhatsApp */}
+              {/* Malaysian Mobile Number (Private) */}
               <div className="flex flex-col gap-1">
-                <label htmlFor="onboard-phone" className="text-[13px] font-semibold">
-                  WhatsApp / Mobile Number (Malaysia)
+                <label htmlFor="onboard-phone" className="text-[13px] font-semibold flex items-center gap-1.5">
+                  Mobile Number (Malaysia)
+                  <span
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                    style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                  >
+                    Private
+                  </span>
                 </label>
                 <span
                   id="onboard-phone-hint"
                   className="text-xs leading-normal mb-1"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  Shared only inside your active ride lobby for pickup calls (e.g. 012-345 6789)
+                  Kept strictly private for account verification &amp; safety only — never shown to other riders. All ride coordination happens in lobby chat.
                 </span>
                 <div className="fs-input-wrap relative">
                   <Phone
@@ -908,9 +827,9 @@ export function OnboardingView({
                   className="m-0 pl-4 space-y-1 text-[11.5px] leading-relaxed"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  <li>Be at the pickup point on time and leave the lobby if plans change.</li>
-                  <li>Pay your exact Grab fare split promptly via DuitNow / Touch ’n Go.</li>
-                  <li>Confirm TP numbers & pickup details before boarding and respect co-riders.</li>
+                  <li>Be at the pickup point on time — seats lock once the ride is booked, and late cancels trigger a 15-min cooldown.</li>
+                  <li>Settle your exact fare split before boarding via DuitNow / Touch ’n Go and upload your receipt.</li>
+                  <li>Your phone number stays private — coordinate safely in lobby chat and respect fellow APU riders.</li>
                 </ul>
                 <label className="flex items-start gap-2.5 pt-1.5 cursor-pointer text-xs font-semibold">
                   <input
@@ -968,7 +887,7 @@ export function OnboardingView({
           }}
         >
           <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-          <span>Your photo, QR & phone stay private to verified APU students</span>
+          <span>No selfie photos stored · QR &amp; phone stay private to verified APU students</span>
         </footer>
       </main>
     </div>

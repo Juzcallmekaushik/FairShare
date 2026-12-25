@@ -199,10 +199,16 @@ export function isPaymentQrImage(value: string | null | undefined): boolean {
   return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
 }
 
+export const LIVE_SELFIE_VERIFIED_TOKEN = 'live-verified';
+
 export function isProfilePhotoImage(value: string | null | undefined): boolean {
   if (!value) return false;
   const trimmed = value.trim();
-  return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
+  return (
+    trimmed === LIVE_SELFIE_VERIFIED_TOKEN ||
+    trimmed.startsWith('data:image/') ||
+    /^https?:\/\//i.test(trimmed)
+  );
 }
 
 export function isFareScreenshotImage(value: string | null | undefined): boolean {
@@ -253,6 +259,7 @@ export function getOnboardingStatus(profile: {
   const hasFacePhoto = isProfilePhotoImage(profile.avatarUrl);
   const hasPaymentQr = isPaymentQrImage(profile.paymentHandle);
   const hasPhone = isValidMalaysiaPhone(profile.phoneNumber);
+  // One-time live selfie verification is required alongside payment QR and private phone.
   const complete = hasFacePhoto && hasPaymentQr && hasPhone;
 
   return {
@@ -260,6 +267,71 @@ export function getOnboardingStatus(profile: {
     hasPaymentQr,
     hasPhone,
     complete,
+  };
+}
+
+export interface RiderReliabilityBadge {
+  label: string;
+  shortLabel: string;
+  tone: 'brand' | 'amber' | 'danger' | 'neutral';
+  detail: string;
+}
+
+export function getRiderReliability(rider: {
+  ridesCompleted?: number;
+  lateCancels?: number;
+  unpaidFlags?: number;
+  unpaidFlagged?: boolean;
+}): RiderReliabilityBadge {
+  const rides = rider.ridesCompleted ?? 0;
+  const lateCancels = rider.lateCancels ?? 0;
+  const unpaidFlags = rider.unpaidFlags ?? 0;
+
+  if (rider.unpaidFlagged || unpaidFlags > 0) {
+    return {
+      label: 'Unpaid Flag',
+      shortLabel: 'Unpaid Flag',
+      tone: 'danger',
+      detail: 'Has an unresolved unpaid fare report tied to their APU TP number',
+    };
+  }
+  if (lateCancels >= 2) {
+    return {
+      label: `${lateCancels} Late Cancels`,
+      shortLabel: `${lateCancels} Late Cancels`,
+      tone: 'amber',
+      detail: `${lateCancels} cancellations after marking Ready`,
+    };
+  }
+  if (lateCancels === 1) {
+    return {
+      label: '1 Late Cancel',
+      shortLabel: '1 Late Cancel',
+      tone: 'amber',
+      detail: '1 cancellation after marking Ready',
+    };
+  }
+  if (rides >= 3) {
+    return {
+      label: `Reliable · ${rides} rides`,
+      shortLabel: 'Reliable',
+      tone: 'brand',
+      detail: `${rides} completed rides · 0 late cancels · 0 unpaid flags`,
+    };
+  }
+  if (rides >= 1) {
+    return {
+      label: `Good Standing · ${rides} ${rides === 1 ? 'ride' : 'rides'}`,
+      shortLabel: `${rides} ${rides === 1 ? 'ride' : 'rides'}`,
+      tone: 'brand',
+      detail: `${rides} completed ${rides === 1 ? 'ride' : 'rides'} with clean payment & show-up record`,
+    };
+  }
+  return {
+    label: 'New APU Rider',
+    shortLabel: 'New Rider',
+    tone: 'neutral',
+    detail: 'Verified APU email & TP number · first shared ride',
   };
 }
 
@@ -349,7 +421,11 @@ export function compressFacePhoto(file: File): Promise<string> {
  * Resizes and compresses a user-selected DuitNow / TnG QR image so it stays
  * razor-sharp for scanning while remaining lightweight (~40-90 KB) for storage.
  */
-export function compressQrImage(file: File, maxDimension = 720): Promise<string> {
+export function compressQrImage(
+  file: File,
+  maxDimension = 640,
+  quality = 0.82
+): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       reject(new Error('Please choose a valid image file (PNG, JPG, or WebP).'));
@@ -384,7 +460,7 @@ export function compressQrImage(file: File, maxDimension = 720): Promise<string>
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
         resolve(dataUrl);
       };
       img.src = String(reader.result);
@@ -394,9 +470,13 @@ export function compressQrImage(file: File, maxDimension = 720): Promise<string>
 }
 
 /**
- * Compresses a Grab fare screenshot so RM amounts remain sharp & legible
- * while staying lightweight (~50-110 KB) for storage and fast lobby loading.
+ * Compresses a ride fare or payment receipt screenshot.
+ * Pass maxDimension=1080 for crisp in-memory OCR, or maxDimension=720 & quality=0.68 for lightweight DB storage (~25-45 KB).
  */
-export function compressFareScreenshot(file: File, maxDimension = 1080): Promise<string> {
-  return compressQrImage(file, maxDimension);
+export function compressFareScreenshot(
+  file: File,
+  maxDimension = 1080,
+  quality = 0.82
+): Promise<string> {
+  return compressQrImage(file, maxDimension, quality);
 }

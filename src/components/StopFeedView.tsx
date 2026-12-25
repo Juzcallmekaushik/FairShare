@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bell,
   Bus,
   ChevronDown,
   ChevronRight,
@@ -20,26 +21,32 @@ import {
   getLiveShuttleStatus,
 } from '../data/busSchedule';
 import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
+import { getActiveJoinCooldownUntil } from '../lib/dataService';
 import {
   calcDistanceKm,
   estimateCustomFareRange,
   parseMeetingPoint,
 } from '../lib/utils';
+import { LiveFareCompareCard } from './LiveFareCompareCard';
 import { LocationMapPicker } from './LocationMapPicker';
 import { RideCard } from './RideCard';
 import type {
   CustomSpotLocation,
   Direction,
+  FareSpotQuote,
   RideLobby,
+  RideProvider,
   StopPulseStatus,
   StopReport,
   StudentProfile,
+  VehicleType,
 } from '../types';
 
 interface StopFeedViewProps {
   currentUser: StudentProfile;
   lobbies: RideLobby[];
   reports: StopReport[];
+  fareQuotes: FareSpotQuote[];
   selectedStopId: string;
   direction: Direction;
   customSpot: CustomSpotLocation | null;
@@ -51,9 +58,19 @@ interface StopFeedViewProps {
   onOpenCreate: () => void;
   onOpenJoinCode: () => void;
   onReportPulse: (status: StopPulseStatus) => void;
+  onSpotFare: (input: {
+    stopId: string;
+    direction: Direction;
+    rideProvider: RideProvider;
+    vehicleType: VehicleType;
+    fareRm: number;
+  }) => Promise<void>;
   onRefresh: () => void;
   joiningId: string | null;
   pulseCooldownUntil: number | null;
+  stopAlertsEnabled?: boolean;
+  onEnableStopAlerts?: () => void;
+  onTestStopAlert?: () => void;
 }
 
 const STOP_REPORT_TIMEOUT_MS = 10 * 60_000;
@@ -62,6 +79,7 @@ export function StopFeedView({
   currentUser,
   lobbies,
   reports,
+  fareQuotes,
   selectedStopId,
   direction,
   customSpot,
@@ -73,9 +91,13 @@ export function StopFeedView({
   onOpenCreate,
   onOpenJoinCode,
   onReportPulse,
+  onSpotFare,
   onRefresh,
   joiningId,
   pulseCooldownUntil,
+  stopAlertsEnabled = false,
+  onEnableStopAlerts,
+  onTestStopAlert,
 }: StopFeedViewProps) {
   const [filter, setFilter] = useState<'all' | 'open' | 'ladies'>('all');
   const [showSchedule, setShowSchedule] = useState(false);
@@ -182,8 +204,44 @@ export function StopFeedView({
       ? customSpot.name.trim()
       : selectedStop.shortName;
 
+  const joinCooldownUntil = getActiveJoinCooldownUntil(currentUser);
+  const joinCooldownMins = joinCooldownUntil
+    ? Math.max(1, Math.ceil((joinCooldownUntil - clockTick) / 60_000))
+    : 0;
+  const hasUnpaidFlag = (currentUser.unpaidFlags ?? 0) > 0;
+
   return (
-    <div className="px-4 pt-3 pb-28 space-y-4">
+    <div className="px-4 pt-2.5 pb-28 space-y-3">
+      {/* Account Accountability Notice (Unpaid Flag or Late-Cancel Cooldown) */}
+      {(hasUnpaidFlag || joinCooldownMins > 0) && (
+        <div
+          role="alert"
+          className="rounded-2xl p-3.5 border flex items-start gap-2.5 text-xs"
+          style={{
+            backgroundColor: hasUnpaidFlag ? 'var(--danger-soft)' : 'var(--amber-soft)',
+            borderColor: hasUnpaidFlag
+              ? 'color-mix(in srgb, var(--danger) 35%, transparent)'
+              : 'color-mix(in srgb, var(--amber) 35%, transparent)',
+            color: hasUnpaidFlag ? 'var(--danger)' : 'var(--amber)',
+          }}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="leading-snug">
+            {hasUnpaidFlag ? (
+              <>
+                <strong>Unpaid fare report on your account.</strong> Settle your pending ride
+                split and upload your receipt to unlock joining new rides.
+              </>
+            ) : (
+              <>
+                <strong>Late-cancel cooldown active ({joinCooldownMins}m left).</strong> You left a
+                lobby after marking Ready — you can join a new ride once the cooldown ends.
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Live Activity-style Active Ride Pill */}
       {myActiveLobby && (
         <button
@@ -283,6 +341,76 @@ export function StopFeedView({
         </button>
       </div>
 
+      {/* Bus Stop Proximity Notification Banner (1-tap opt-in or quick test) */}
+      {(onEnableStopAlerts || onTestStopAlert) && (
+        <section
+          className="rounded-2xl px-3 py-2 border flex items-center justify-between gap-2.5"
+          style={{
+            backgroundColor: stopAlertsEnabled
+              ? 'color-mix(in srgb, var(--brand-soft) 45%, var(--bg-surface))'
+              : 'var(--bg-surface)',
+            borderColor: stopAlertsEnabled
+              ? 'color-mix(in srgb, var(--brand) 30%, transparent)'
+              : 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <div
+              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: 'var(--brand-soft)',
+                color: 'var(--brand)',
+              }}
+            >
+              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-extrabold truncate leading-tight">
+                {stopAlertsEnabled
+                  ? 'Bus-stop alerts active (200m)'
+                  : 'Remind me at the bus stop'}
+              </div>
+              <div className="text-[10.5px] truncate leading-tight mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {stopAlertsEnabled
+                  ? 'Auto-nudge when you reach any APU stop'
+                  : 'Get a “Queue too long?” nudge to join or start'}
+              </div>
+            </div>
+          </div>
+
+          {stopAlertsEnabled ? (
+            onTestStopAlert && (
+              <button
+                type="button"
+                onClick={onTestStopAlert}
+                className="shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border cursor-pointer fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'color-mix(in srgb, var(--brand) 35%, transparent)',
+                  color: 'var(--brand)',
+                }}
+              >
+                Test Alert
+              </button>
+            )
+          ) : (
+            onEnableStopAlerts && (
+              <button
+                type="button"
+                onClick={onEnableStopAlerts}
+                className="shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border-0 cursor-pointer fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--brand)',
+                  color: 'var(--brand-text)',
+                }}
+              >
+                Turn On
+              </button>
+            )
+          )}
+        </section>
+      )}
+
       {/* Horizontal Bus Stop Selector */}
       <div>
         <div className="flex items-center justify-between mb-2">
@@ -350,17 +478,17 @@ export function StopFeedView({
       </div>
 
       {/* Selected Stop Overview Card + Primary Start Action */}
-      <section className="fs-card rounded-[1.5rem] p-4 space-y-3.5">
+      <section className="fs-card rounded-[1.35rem] p-3.5 space-y-2.5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-[17px] font-extrabold tracking-tight m-0 truncate">
+            <h2 className="text-[16px] font-extrabold tracking-tight m-0 truncate">
               {activeStopTitle}
             </h2>
             <p
-              className="text-xs mt-1 mb-0 flex items-center gap-1 truncate"
+              className="text-[11.5px] mt-0.5 mb-0 flex items-center gap-1 truncate"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+              <MapPin className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
               <span className="truncate">
                 {isOtherSpot
                   ? customSpot?.address ||
@@ -376,13 +504,13 @@ export function StopFeedView({
 
           <div className="text-right shrink-0">
             <div
-              className="text-sm font-extrabold font-mono-num tracking-tight"
+              className="text-[13.5px] font-extrabold font-mono-num tracking-tight"
               style={{ color: 'var(--brand)' }}
             >
               RM {estSplitMin}–{estSplitMax}
             </div>
             <div
-              className="text-[10.5px] font-semibold mt-0.5"
+              className="text-[10px] font-semibold"
               style={{ color: 'var(--text-muted)' }}
             >
               est. / pax (4-way)
@@ -398,13 +526,13 @@ export function StopFeedView({
           />
         ) : (
           <div
-            className="pt-3 border-t flex flex-col gap-3"
+            className="pt-2.5 border-t flex flex-col gap-2"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             {/* Crowd Shuttle Delay Alert Banner */}
             {uniqueReporterCount > 0 && (
               <div
-                className="rounded-xl px-3 py-2 flex items-center gap-2 text-xs font-bold"
+                className="rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[11.5px] font-bold"
                 style={{
                   backgroundColor: 'var(--amber-soft)',
                   color: 'var(--amber)',
@@ -418,78 +546,51 @@ export function StopFeedView({
             )}
 
             {/* Live Shuttle Countdown + Times Toggle */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div
-                  className="inline-flex items-center gap-1.5 text-xs font-bold min-w-0"
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-bold min-w-0"
+                style={{
+                  color:
+                    shuttleStatus.status === 'upcoming' ||
+                    shuttleStatus.status === 'peak_loop'
+                      ? 'var(--text-primary)'
+                      : 'var(--text-secondary)',
+                }}
+              >
+                <Bus
+                  className="w-3.5 h-3.5 shrink-0"
                   style={{
-                    color:
-                      shuttleStatus.status === 'upcoming' ||
-                      shuttleStatus.status === 'peak_loop'
-                        ? 'var(--text-primary)'
-                        : 'var(--text-secondary)',
+                    color: shuttleStatus.hasShuttleRoute
+                      ? 'var(--brand)'
+                      : 'var(--text-muted)',
                   }}
-                >
-                  <Bus
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{
-                      color: shuttleStatus.hasShuttleRoute
-                        ? 'var(--brand)'
-                        : 'var(--text-muted)',
-                    }}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {shuttleStatus.hasShuttleRoute
-                      ? shuttleStatus.headline
-                      : `No APU shuttle route · ${activeDistanceKm} km ride`}
-                  </span>
-                </div>
-
-                {shuttleStatus.hasShuttleRoute && (
-                  <button
-                    type="button"
-                    onClick={() => setShowSchedule((prev) => !prev)}
-                    aria-expanded={showSchedule}
-                    className="shrink-0 py-1 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border-0 cursor-pointer fs-focus-ring"
-                    style={{
-                      backgroundColor: showSchedule ? 'var(--brand-soft)' : 'var(--bg-elevated)',
-                      color: showSchedule ? 'var(--brand)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    <Clock className="w-3 h-3" aria-hidden="true" />
-                    <span>Times</span>
-                    <ChevronDown
-                      className={`w-3 h-3 transition-transform ${showSchedule ? 'rotate-180' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                )}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {shuttleStatus.hasShuttleRoute
+                    ? shuttleStatus.headline
+                    : `No APU shuttle route · ${activeDistanceKm} km ride`}
+                </span>
               </div>
 
-              {shuttleStatus.hasShuttleRoute && shuttleStatus.upcoming.length > 0 && (
-                <div className="flex items-center flex-wrap gap-1.5">
-                  {shuttleStatus.upcoming.slice(0, 3).map((dep, idx) => (
-                    <span
-                      key={`${dep.time}-${idx}`}
-                      className="text-[11px] font-mono-num font-bold px-2.5 py-1 rounded-lg"
-                      style={
-                        idx === 0 && shuttleStatus.status === 'upcoming'
-                          ? {
-                              backgroundColor: 'var(--brand-soft)',
-                              color: 'var(--brand)',
-                            }
-                          : {
-                              backgroundColor: 'var(--bg-elevated)',
-                              color: 'var(--text-secondary)',
-                            }
-                      }
-                    >
-                      {formatTime12h(dep.time)}
-                      {dep.limitedSpace ? '**' : ''}
-                    </span>
-                  ))}
-                </div>
+              {shuttleStatus.hasShuttleRoute && (
+                <button
+                  type="button"
+                  onClick={() => setShowSchedule((prev) => !prev)}
+                  aria-expanded={showSchedule}
+                  className="shrink-0 py-0.5 px-2 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 border-0 cursor-pointer fs-focus-ring"
+                  style={{
+                    backgroundColor: showSchedule ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                    color: showSchedule ? 'var(--brand)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Clock className="w-3 h-3" aria-hidden="true" />
+                  <span>Times</span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${showSchedule ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
               )}
             </div>
 
@@ -502,6 +603,30 @@ export function StopFeedView({
                   borderColor: 'var(--border-subtle)',
                 }}
               >
+                {shuttleStatus.upcoming.length > 0 && (
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    {shuttleStatus.upcoming.slice(0, 3).map((dep, idx) => (
+                      <span
+                        key={`${dep.time}-${idx}`}
+                        className="text-[11px] font-mono-num font-bold px-2 py-0.5 rounded-lg"
+                        style={
+                          idx === 0 && shuttleStatus.status === 'upcoming'
+                            ? {
+                                backgroundColor: 'var(--brand-soft)',
+                                color: 'var(--brand)',
+                              }
+                            : {
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        {formatTime12h(dep.time)}
+                        {dep.limitedSpace ? '**' : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
                     Mon–Fri ·{' '}
@@ -638,7 +763,7 @@ export function StopFeedView({
         <button
           type="button"
           onClick={onOpenCreate}
-          className="w-full py-3 px-4 rounded-2xl text-[13px] font-bold flex items-center justify-center gap-2 transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
+          className="w-full py-2.5 px-4 rounded-xl text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
           style={{
             background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
             color: '#ffffff',
@@ -650,8 +775,20 @@ export function StopFeedView({
         </button>
       </section>
 
-      {/* Filter & Refresh Row */}
-      <div className="flex items-center justify-between gap-2 pt-0.5">
+      {/* Compact Collapsible Live Fares Strip */}
+      {!isOtherSpot && (
+        <LiveFareCompareCard
+          stopId={selectedStopId}
+          direction={direction}
+          lobbies={lobbies}
+          fareQuotes={fareQuotes}
+          clockTick={clockTick}
+          onSpotFare={onSpotFare}
+        />
+      )}
+
+      {/* Filter & Refresh Row (Open Lobbies shown FIRST above the fold!) */}
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
@@ -735,7 +872,7 @@ export function StopFeedView({
                 className="text-xs mt-1 mb-0 leading-relaxed"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Start a Grab, Bolt, AirAsia Move, or Maxim lobby and share the code with students beside you.
+                Start a Grab, Bolt, inDrive, AirAsia Move, or Maxim lobby and share the code with students beside you.
               </p>
             </div>
             <button

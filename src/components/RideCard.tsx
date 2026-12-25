@@ -162,8 +162,16 @@ export function RideCard({
             className="text-[10.5px] font-bold mt-1"
             style={{ color: 'var(--brand)' }}
           >
-            /pax · Save {breakdown.savingsPercentFull}%
+            /pax full · Save {breakdown.savingsPercentFull}%
           </div>
+          {seatsFilled >= 2 && !isFull && ['open', 'ready'].includes(lobby.status) && (
+            <div
+              className="text-[10px] font-semibold font-mono-num mt-0.5"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              or {formatRm(breakdown.totalFare / (seatsFilled + 1))} if go w/ {seatsFilled + 1}
+            </div>
+          )}
         </div>
       </div>
 

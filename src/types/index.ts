@@ -1,6 +1,6 @@
 export type Direction = 'to_apu' | 'from_apu';
 
-export type RideProvider = 'grab' | 'bolt' | 'airasia' | 'maxim';
+export type RideProvider = 'grab' | 'bolt' | 'indrive' | 'airasia' | 'maxim';
 
 export type VehicleType = 'grab_4' | 'grab_6';
 
@@ -29,6 +29,9 @@ export interface StudentProfile {
   paymentHandle: string;
   ridesCompleted: number;
   totalSavedRm: number;
+  lateCancels?: number;
+  unpaidFlags?: number;
+  joinCooldownUntil?: string | null;
 }
 
 export interface StopLocation {
@@ -62,6 +65,11 @@ export interface RideParticipant {
   isReady: boolean;
   hasPaid: boolean;
   paymentReceiptUrl?: string;
+  ridesCompleted?: number;
+  lateCancels?: number;
+  unpaidFlags?: number;
+  unpaidFlagged?: boolean;
+  hasSelfieBadge?: boolean;
   joinedAt: string;
 }
 
@@ -106,6 +114,18 @@ export interface StopReport {
   direction: Direction;
   userId: string;
   status: StopPulseStatus;
+  createdAt: string;
+}
+
+export interface FareSpotQuote {
+  id: string;
+  stopId: string;
+  direction: Direction;
+  rideProvider: RideProvider;
+  vehicleType: VehicleType;
+  fareRm: number;
+  userId: string;
+  reporterName: string;
   createdAt: string;
 }
 

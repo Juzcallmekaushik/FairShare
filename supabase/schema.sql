@@ -20,13 +20,19 @@ create table if not exists public.profiles (
   payment_handle text default '',
   rides_completed integer not null default 0,
   total_saved_rm numeric(10, 2) not null default 0,
+  late_cancels integer not null default 0,
+  unpaid_flags integer not null default 0,
+  join_cooldown_until timestamptz,
   created_at timestamptz not null default now()
 );
 
--- Safe migration for existing FairShare databases (adds onboarding columns if missing)
+-- Safe migration for existing FairShare databases (adds onboarding & accountability columns if missing)
 alter table public.profiles
   add column if not exists avatar_url text not null default '',
-  add column if not exists phone_number text not null default '';
+  add column if not exists phone_number text not null default '',
+  add column if not exists late_cancels integer not null default 0,
+  add column if not exists unpaid_flags integer not null default 0,
+  add column if not exists join_cooldown_until timestamptz;
 
 -- 2. Ride Lobbies (4-seater or 6-seater Grab groups)
 create table if not exists public.ride_lobbies (
@@ -36,7 +42,7 @@ create table if not exists public.ride_lobbies (
   stop_id text not null,
   direction text not null check (direction in ('to_apu', 'from_apu')),
   ride_provider text not null default 'grab'
-    check (ride_provider in ('grab', 'bolt', 'airasia', 'maxim')),
+    check (ride_provider in ('grab', 'bolt', 'indrive', 'airasia', 'maxim')),
   vehicle_type text not null default 'grab_4'
     check (vehicle_type in ('grab_4', 'grab_6')),
   max_seats integer not null default 4 check (max_seats in (4, 6)),
@@ -63,6 +69,12 @@ alter table public.ride_lobbies
   add column if not exists ride_provider text not null default 'grab',
   add column if not exists last_activity_at timestamptz not null default now();
 
+alter table public.ride_lobbies
+  drop constraint if exists ride_lobbies_ride_provider_check;
+alter table public.ride_lobbies
+  add constraint ride_lobbies_ride_provider_check
+    check (ride_provider in ('grab', 'bolt', 'indrive', 'airasia', 'maxim'));
+
 create index if not exists idx_ride_lobbies_active
   on public.ride_lobbies (stop_id, direction, status, created_at desc);
 
@@ -75,18 +87,20 @@ create table if not exists public.ride_participants (
   is_ready boolean not null default false,
   has_paid boolean not null default false,
   payment_receipt_url text not null default '',
+  unpaid_flagged boolean not null default false,
   joined_at timestamptz not null default now(),
   unique (lobby_id, user_id)
 );
 
--- Safe migration for existing FairShare databases (adds payment receipt proof column if missing)
+-- Safe migration for existing FairShare databases (adds payment receipt & unpaid flag columns if missing)
 alter table public.ride_participants
-  add column if not exists payment_receipt_url text not null default '';
+  add column if not exists payment_receipt_url text not null default '',
+  add column if not exists unpaid_flagged boolean not null default false;
 
 create index if not exists idx_ride_participants_lobby
   on public.ride_participants (lobby_id);
 
--- Prevent overbooking & enforce ladies-only preference atomically
+-- Prevent overbooking, enforce ladies-only preference, late-cancel cooldown & unpaid accountability atomically
 create or replace function public.enforce_lobby_join_rules()
 returns trigger
 language plpgsql
@@ -95,7 +109,8 @@ as $$
 declare
   v_lobby public.ride_lobbies%rowtype;
   v_seat_count integer;
-  v_user_gender text;
+  v_profile record;
+  v_mins_left integer;
 begin
   select * into v_lobby
   from public.ride_lobbies
@@ -110,20 +125,31 @@ begin
     raise exception 'This ride is no longer accepting new riders';
   end if;
 
+  select gender, unpaid_flags, join_cooldown_until into v_profile
+  from public.profiles
+  where id = new.user_id;
+
+  if not new.is_host then
+    if coalesce(v_profile.unpaid_flags, 0) > 0 then
+      raise exception 'Your account has an unresolved unpaid fare report. Settle your previous split to join new rides.';
+    end if;
+
+    if v_profile.join_cooldown_until is not null and v_profile.join_cooldown_until > now() then
+      v_mins_left := greatest(1, ceil(extract(epoch from (v_profile.join_cooldown_until - now())) / 60.0)::integer);
+      raise exception 'You are on a %-min cooldown after a late cancellation. Please wait before joining another ride.', v_mins_left;
+    end if;
+  end if;
+
   select count(*) into v_seat_count
   from public.ride_participants
   where lobby_id = new.lobby_id;
 
   if v_seat_count >= v_lobby.max_seats then
-    raise exception 'This Grab ride is already full (%/% seats)', v_seat_count, v_lobby.max_seats;
+    raise exception 'This ride lobby is already full (%/% seats)', v_seat_count, v_lobby.max_seats;
   end if;
 
   if v_lobby.gender_preference = 'ladies_only' then
-    select gender into v_user_gender
-    from public.profiles
-    where id = new.user_id;
-
-    if v_user_gender is distinct from 'female' then
+    if v_profile.gender is distinct from 'female' then
       raise exception 'This ride lobby is restricted to Ladies Only';
     end if;
   end if;
@@ -164,6 +190,30 @@ create table if not exists public.stop_reports (
 create index if not exists idx_stop_reports_recent
   on public.stop_reports (stop_id, direction, created_at desc);
 
+-- 6. Live Crowdsourced Verified Fare Quotes (Grab, Bolt, inDrive, AirAsia Move, Maxim)
+create table if not exists public.fare_quotes (
+  id uuid primary key default gen_random_uuid(),
+  stop_id text not null,
+  direction text not null check (direction in ('to_apu', 'from_apu')),
+  ride_provider text not null
+    check (ride_provider in ('grab', 'bolt', 'indrive', 'airasia', 'maxim')),
+  vehicle_type text not null default 'grab_4'
+    check (vehicle_type in ('grab_4', 'grab_6')),
+  fare_rm numeric(6, 2) not null check (fare_rm > 0 and fare_rm <= 300),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  reporter_name text not null default 'APU Student',
+  created_at timestamptz not null default now()
+);
+
+alter table public.fare_quotes
+  drop constraint if exists fare_quotes_ride_provider_check;
+alter table public.fare_quotes
+  add constraint fare_quotes_ride_provider_check
+    check (ride_provider in ('grab', 'bolt', 'indrive', 'airasia', 'maxim'));
+
+create index if not exists idx_fare_quotes_lookup
+  on public.fare_quotes (stop_id, direction, created_at desc);
+
 -- ============================================================================
 -- Table Grants (required for Supabase authenticated role alongside RLS)
 -- ============================================================================
@@ -175,6 +225,7 @@ grant select, insert, update on public.ride_lobbies to authenticated;
 grant select, insert, update, delete on public.ride_participants to authenticated;
 grant select, insert on public.ride_messages to authenticated;
 grant select, insert on public.stop_reports to authenticated;
+grant select, insert on public.fare_quotes to authenticated;
 
 grant all on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
@@ -188,6 +239,7 @@ alter table public.ride_lobbies enable row level security;
 alter table public.ride_participants enable row level security;
 alter table public.ride_messages enable row level security;
 alter table public.stop_reports enable row level security;
+alter table public.fare_quotes enable row level security;
 
 -- Profiles: verified APU users can read fellow student badges; edit own only
 create policy "Authenticated APU users can view profiles"
@@ -283,6 +335,19 @@ create policy "Authenticated users can report bus status"
   to authenticated
   with check (auth.uid() = user_id);
 
+-- Live Fare Quotes
+drop policy if exists "Authenticated users can read fare quotes" on public.fare_quotes;
+create policy "Authenticated users can read fare quotes"
+  on public.fare_quotes for select
+  to authenticated
+  using (true);
+
+drop policy if exists "Authenticated users can post fare quotes" on public.fare_quotes;
+create policy "Authenticated users can post fare quotes"
+  on public.fare_quotes for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
 -- ============================================================================
 -- Public Anonymized Fare Averages RPC (used by homepage fare calculator)
 -- ============================================================================
@@ -359,7 +424,7 @@ $$;
 grant execute on function public.get_public_open_lobbies() to anon, authenticated;
 
 -- ============================================================================
--- Atomic Leave Lobby RPC (transfers host to next rider if host leaves)
+-- Atomic Leave Lobby RPC (seat lock after booking + late-cancel cooldown + host transfer)
 -- ============================================================================
 
 create or replace function public.leave_ride_lobby(p_lobby_id uuid)
@@ -371,9 +436,11 @@ as $$
 declare
   v_uid uuid := auth.uid();
   v_lobby public.ride_lobbies%rowtype;
+  v_leaving_part public.ride_participants%rowtype;
   v_leaving_name text;
   v_next_participant record;
   v_remaining_count integer;
+  v_is_late_cancel boolean := false;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
@@ -387,6 +454,15 @@ begin
   if not found then
     return jsonb_build_object('outcome', 'not_found');
   end if;
+
+  -- Lock co-riders once ride is already booked/on the way to prevent flaking
+  if v_lobby.status in ('booked', 'on_the_way') and v_lobby.host_id <> v_uid then
+    raise exception 'Ride is already booked — your seat is locked. Message the host in lobby chat if you have an emergency.';
+  end if;
+
+  select * into v_leaving_part
+  from public.ride_participants
+  where lobby_id = p_lobby_id and user_id = v_uid;
 
   select full_name into v_leaving_name
   from public.profiles
@@ -413,7 +489,17 @@ begin
     set status = 'cancelled'
     where id = p_lobby_id;
 
-    return jsonb_build_object('outcome', 'cancelled');
+    return jsonb_build_object('outcome', 'cancelled', 'late_cancel', false);
+  end if;
+
+  -- Leaving after marking Ready while co-riders are waiting triggers a 15-min cooldown
+  if coalesce(v_leaving_part.is_ready, false) and v_lobby.status in ('open', 'ready') then
+    v_is_late_cancel := true;
+    update public.profiles
+    set
+      late_cancels = coalesce(late_cancels, 0) + 1,
+      join_cooldown_until = now() + interval '15 minutes'
+    where id = v_uid;
   end if;
 
   if v_lobby.host_id = v_uid then
@@ -442,7 +528,8 @@ begin
     return jsonb_build_object(
       'outcome', 'transferred',
       'new_host_id', v_next_participant.user_id,
-      'new_host_name', v_next_participant.full_name
+      'new_host_name', v_next_participant.full_name,
+      'late_cancel', v_is_late_cancel
     );
   end if;
 
@@ -457,15 +544,271 @@ begin
     p_lobby_id,
     null,
     'FairShare',
-    v_leaving_name || ' left the lobby.',
+    case
+      when v_is_late_cancel then v_leaving_name || ' left after marking Ready (15-min cooldown applied).'
+      else v_leaving_name || ' left the lobby.'
+    end,
     true
   );
 
-  return jsonb_build_object('outcome', 'left');
+  return jsonb_build_object('outcome', 'left', 'late_cancel', v_is_late_cancel);
 end;
 $$;
 
 grant execute on function public.leave_ride_lobby(uuid) to authenticated;
+
+-- ============================================================================
+-- Anti-Flaking & Payment Accountability RPCs
+-- ============================================================================
+
+-- Host removes an unresponsive co-rider before booking
+create or replace function public.remove_ride_participant(
+  p_lobby_id uuid,
+  p_target_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_lobby public.ride_lobbies%rowtype;
+  v_host_name text;
+  v_target_name text;
+  v_remaining_count integer;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_lobby
+  from public.ride_lobbies
+  where id = p_lobby_id
+  for update;
+
+  if not found then
+    raise exception 'Lobby not found';
+  end if;
+  if v_lobby.host_id <> v_uid then
+    raise exception 'Only the lobby host can remove a rider';
+  end if;
+  if p_target_user_id = v_uid then
+    raise exception 'Host cannot remove themselves';
+  end if;
+  if v_lobby.status not in ('open', 'ready') then
+    raise exception 'Cannot remove riders after the ride has been booked';
+  end if;
+
+  select coalesce(split_part(trim(full_name), ' ', 1), 'Host') into v_host_name
+  from public.profiles where id = v_uid;
+  select coalesce(split_part(trim(full_name), ' ', 1), 'A rider') into v_target_name
+  from public.profiles where id = p_target_user_id;
+
+  delete from public.ride_participants
+  where lobby_id = p_lobby_id and user_id = p_target_user_id and is_host = false;
+
+  select count(*) into v_remaining_count
+  from public.ride_participants
+  where lobby_id = p_lobby_id;
+
+  if v_lobby.status = 'ready' and v_remaining_count < v_lobby.max_seats then
+    update public.ride_lobbies set status = 'open' where id = p_lobby_id;
+  end if;
+
+  insert into public.ride_messages (lobby_id, user_id, sender_name, body, is_system)
+  values (
+    p_lobby_id,
+    null,
+    'FairShare',
+    v_host_name || ' removed ' || v_target_name || ' from the lobby before booking.',
+    true
+  );
+end;
+$$;
+
+grant execute on function public.remove_ride_participant(uuid, uuid) to authenticated;
+
+-- Host flags a co-rider who did not pay their share (restricts joining new rides until settled)
+create or replace function public.flag_unpaid_participant(
+  p_lobby_id uuid,
+  p_target_user_id uuid,
+  p_amount_rm numeric default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_lobby public.ride_lobbies%rowtype;
+  v_part public.ride_participants%rowtype;
+  v_host_name text;
+  v_target_name text;
+  v_amt text;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_lobby from public.ride_lobbies where id = p_lobby_id;
+  if not found or v_lobby.host_id <> v_uid then
+    raise exception 'Only the lobby host can report an unpaid share';
+  end if;
+  if v_lobby.status not in ('booked', 'on_the_way', 'completed') then
+    raise exception 'Unpaid shares can only be flagged once the ride is booked';
+  end if;
+
+  select * into v_part
+  from public.ride_participants
+  where lobby_id = p_lobby_id and user_id = p_target_user_id and is_host = false
+  for update;
+
+  if not found then
+    raise exception 'Co-rider not found in this lobby';
+  end if;
+  if v_part.has_paid then
+    raise exception 'This rider is already marked as Paid';
+  end if;
+
+  if not coalesce(v_part.unpaid_flagged, false) then
+    update public.ride_participants
+    set unpaid_flagged = true
+    where id = v_part.id;
+
+    update public.profiles
+    set unpaid_flags = coalesce(unpaid_flags, 0) + 1
+    where id = p_target_user_id;
+  end if;
+
+  select coalesce(split_part(trim(full_name), ' ', 1), 'Host') into v_host_name
+  from public.profiles where id = v_uid;
+  select coalesce(split_part(trim(full_name), ' ', 1), 'A rider') into v_target_name
+  from public.profiles where id = p_target_user_id;
+
+  v_amt := case
+    when p_amount_rm is not null then ' (RM ' || trim(to_char(p_amount_rm, 'FM9990.00')) || ')'
+    else ''
+  end;
+
+  insert into public.ride_messages (lobby_id, user_id, sender_name, body, is_system)
+  values (
+    p_lobby_id,
+    null,
+    'FairShare',
+    v_host_name || ' reported ' || v_target_name || '''s share' || v_amt || ' as unpaid. Upload a verified receipt to clear this flag.',
+    true
+  );
+end;
+$$;
+
+grant execute on function public.flag_unpaid_participant(uuid, uuid, numeric) to authenticated;
+
+-- Host directly confirms payment received & clears any unpaid flag for that ride
+create or replace function public.confirm_rider_paid(
+  p_lobby_id uuid,
+  p_target_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_lobby public.ride_lobbies%rowtype;
+  v_part public.ride_participants%rowtype;
+  v_host_name text;
+  v_target_name text;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_lobby from public.ride_lobbies where id = p_lobby_id;
+  if not found or v_lobby.host_id <> v_uid then
+    raise exception 'Only the lobby host can confirm direct payment';
+  end if;
+
+  select * into v_part
+  from public.ride_participants
+  where lobby_id = p_lobby_id and user_id = p_target_user_id
+  for update;
+
+  if not found then
+    raise exception 'Participant not found';
+  end if;
+
+  if coalesce(v_part.unpaid_flagged, false) then
+    update public.profiles
+    set unpaid_flags = greatest(0, coalesce(unpaid_flags, 0) - 1)
+    where id = p_target_user_id;
+  end if;
+
+  update public.ride_participants
+  set has_paid = true, unpaid_flagged = false
+  where id = v_part.id;
+
+  select coalesce(split_part(trim(full_name), ' ', 1), 'Host') into v_host_name
+  from public.profiles where id = v_uid;
+  select coalesce(split_part(trim(full_name), ' ', 1), 'A rider') into v_target_name
+  from public.profiles where id = p_target_user_id;
+
+  insert into public.ride_messages (lobby_id, user_id, sender_name, body, is_system)
+  values (
+    p_lobby_id,
+    null,
+    'FairShare',
+    v_host_name || ' confirmed ' || v_target_name || '''s payment.',
+    true
+  );
+end;
+$$;
+
+grant execute on function public.confirm_rider_paid(uuid, uuid) to authenticated;
+
+-- Auto-clear an unpaid flag once the rider uploads a verified payment receipt
+create or replace function public.resolve_rider_unpaid_flag(
+  p_lobby_id uuid,
+  p_target_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_lobby public.ride_lobbies%rowtype;
+  v_part public.ride_participants%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_lobby from public.ride_lobbies where id = p_lobby_id;
+  if not found then return; end if;
+
+  if v_uid <> p_target_user_id and v_uid <> v_lobby.host_id then
+    raise exception 'Not authorized';
+  end if;
+
+  select * into v_part
+  from public.ride_participants
+  where lobby_id = p_lobby_id and user_id = p_target_user_id
+  for update;
+
+  if found and v_part.has_paid and coalesce(v_part.unpaid_flagged, false) then
+    update public.ride_participants set unpaid_flagged = false where id = v_part.id;
+    update public.profiles
+    set unpaid_flags = greatest(0, coalesce(unpaid_flags, 0) - 1)
+    where id = p_target_user_id;
+  end if;
+end;
+$$;
+
+grant execute on function public.resolve_rider_unpaid_flag(uuid, uuid) to authenticated;
 
 -- ============================================================================
 -- Participant-Safe Fare / Booking Screenshot Update RPC
@@ -516,7 +859,7 @@ begin
     fare_screenshot_url = coalesce(nullif(p_fare_screenshot_url, ''), fare_screenshot_url),
     actual_fare_rm = coalesce(p_actual_fare_rm, actual_fare_rm),
     ride_provider = case
-      when p_ride_provider in ('grab', 'bolt', 'airasia', 'maxim') then p_ride_provider
+      when p_ride_provider in ('grab', 'bolt', 'indrive', 'airasia', 'maxim') then p_ride_provider
       else ride_provider
     end,
     grab_plate = coalesce(nullif(trim(p_grab_plate), ''), grab_plate),
@@ -547,3 +890,4 @@ alter publication supabase_realtime add table public.ride_lobbies;
 alter publication supabase_realtime add table public.ride_participants;
 alter publication supabase_realtime add table public.ride_messages;
 alter publication supabase_realtime add table public.stop_reports;
+alter publication supabase_realtime add table public.fare_quotes;

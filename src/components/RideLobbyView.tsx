@@ -1,13 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bell,
   Car,
   Check,
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
+  Flag,
   ImagePlus,
   Link2,
   Loader2,
@@ -16,7 +19,6 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
-  Phone,
   QrCode,
   Receipt,
   RefreshCw,
@@ -25,6 +27,7 @@ import {
   ShieldCheck,
   Sparkles,
   UserCheck,
+  UserMinus,
   UserPlus,
   Users,
   Wallet,
@@ -49,14 +52,13 @@ import {
 import { findLatestSharedRide, parseSharedRideText } from '../lib/rideShareLink';
 import { LobbyRouteMap } from './LobbyRouteMap';
 import {
-  buildWhatsAppLink,
   calculateFareBreakdown,
-  formatMalaysiaPhone,
   formatRm,
+  getRiderReliability,
   getRouteEndpoints,
   isFareScreenshotImage,
   isPaymentQrImage,
-  isValidMalaysiaPhone,
+  isProfilePhotoImage,
   parseMeetingPoint,
   timeAgo,
 } from '../lib/utils';
@@ -138,11 +140,14 @@ function createDemoRider(lobby: RideLobby): RideParticipant {
     tpNumber: isLadies ? 'TP072519' : 'TP071204',
     gender: isLadies ? 'female' : 'male',
     avatarUrl: '',
-    phoneNumber: isLadies ? '019-410 6623' : '012-348 9912',
+    phoneNumber: '',
     paymentHandle: '',
     isHost: false,
     isReady: false,
     hasPaid: false,
+    ridesCompleted: 6,
+    lateCancels: 0,
+    unpaidFlags: 0,
     joinedAt: new Date().toISOString(),
   };
 }
@@ -158,6 +163,8 @@ export function RideLobbyView({
 }: RideLobbyViewProps) {
   const [activeTab, setActiveTab] = useState<'ride' | 'chat'>('ride');
   const [chatText, setChatText] = useState('');
+  const [sendingReminder, setSendingReminder] = useState(false);
+  const [actionBusyRiderId, setActionBusyRiderId] = useState<string | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
 
   // Interactive Demo Co-Rider Sandbox (view & chat from another student's perspective)
@@ -262,6 +269,12 @@ export function RideLobbyView({
   const isHost = lobby.hostId === effectiveUserId;
   const hostParticipant = displayParticipants.find((p) => p.isHost);
   const myParticipant = displayParticipants.find((p) => p.userId === effectiveUserId);
+  const coRiders = displayParticipants.filter((p) => !p.isHost);
+  const unreadyCoRiders = coRiders.filter((p) => !p.isReady);
+  const unpaidCoRiders = coRiders.filter((p) => !p.hasPaid);
+  const paidCoRidersCount = coRiders.length - unpaidCoRiders.length;
+  const isSeatLocked =
+    !isHost && (lobby.status === 'booked' || lobby.status === 'on_the_way');
   const route = getRouteEndpoints(lobby.stopId, lobby.direction, lobby.meetingPoint);
   const parsedMeeting = parseMeetingPoint(lobby.meetingPoint);
   const breakdown = calculateFareBreakdown(displayLobby);
@@ -416,6 +429,28 @@ export function RideLobbyView({
   };
 
   const handleSaveBookingDetails = async (nextStatus?: LobbyStatus) => {
+    // Anti-flaking pre-booking check: warn host if co-riders haven't tapped Ready yet
+    if (nextStatus === 'booked' && unreadyCoRiders.length > 0) {
+      const names = unreadyCoRiders.map((r) => r.fullName.split(' ')[0]).join(', ');
+      const ok = window.confirm(
+        `${names} ${unreadyCoRiders.length === 1 ? 'hasn’t' : 'haven’t'} tapped “Ready at Stop” yet. Mark as booked anyway? (Tip: tap a rider’s name to remove an unresponsive seat before booking.)`
+      );
+      if (!ok) return;
+    }
+
+    // Anti-nonpayment check: warn host before moving On the Way or Completing with unpaid riders
+    if (
+      (nextStatus === 'on_the_way' || nextStatus === 'completed') &&
+      unpaidCoRiders.length > 0
+    ) {
+      const names = unpaidCoRiders.map((r) => r.fullName.split(' ')[0]).join(', ');
+      const promptMsg =
+        nextStatus === 'on_the_way'
+          ? `${names} ${unpaidCoRiders.length === 1 ? 'hasn’t' : 'haven’t'} settled their share (${formatRm(breakdown.perPersonCurrent)} each) yet. Mark “On the Way” anyway?`
+          : `${names} ${unpaidCoRiders.length === 1 ? 'is' : 'are'} still marked Unpaid. Complete this ride anyway? (You can tap an unpaid rider’s name to flag their account.)`;
+      if (!window.confirm(promptMsg)) return;
+    }
+
     setSavingBooking(true);
     try {
       const parsedToll = Number(tollInput);
@@ -440,6 +475,123 @@ export function RideLobbyView({
       );
     } finally {
       setSavingBooking(false);
+    }
+  };
+
+  const handleConfirmPaymentDirect = async (rider: RideParticipant) => {
+    if (!isHost) return;
+    setActionBusyRiderId(rider.userId);
+    try {
+      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
+        updateDemoSandbox((prev) => ({
+          ...prev,
+          rider: prev.rider
+            ? { ...prev.rider, hasPaid: true, unpaidFlagged: false }
+            : null,
+        }));
+      } else {
+        await dataService.confirmPaymentReceived(
+          lobby.id,
+          rider.userId,
+          rider.fullName,
+          currentUser,
+          breakdown.perPersonCurrent
+        );
+        await onRefresh();
+      }
+      setReceiptTargetRider(null);
+      setReceiptAnalysis(null);
+      setInspectRider(null);
+      flashNotice(`Confirmed payment from ${rider.fullName.split(' ')[0]}.`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not confirm payment.');
+    } finally {
+      setActionBusyRiderId(null);
+    }
+  };
+
+  const handleRemoveParticipant = async (rider: RideParticipant) => {
+    if (!isHost || rider.isHost) return;
+    const firstName = rider.fullName.split(' ')[0];
+    if (
+      !window.confirm(
+        `Remove ${firstName} (${rider.tpNumber}) from this lobby before booking? They can rejoin another ride later.`
+      )
+    ) {
+      return;
+    }
+    setActionBusyRiderId(rider.userId);
+    try {
+      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
+        handleResetDemoSandbox();
+      } else {
+        await dataService.removeParticipant(lobby.id, rider.userId, rider.fullName, currentUser);
+        await onRefresh();
+      }
+      setInspectRider(null);
+      flashNotice(`Removed ${firstName} from the lobby.`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not remove rider.');
+    } finally {
+      setActionBusyRiderId(null);
+    }
+  };
+
+  const handleFlagUnpaid = async (rider: RideParticipant) => {
+    if (!isHost || rider.isHost || rider.hasPaid) return;
+    const firstName = rider.fullName.split(' ')[0];
+    if (
+      !window.confirm(
+        `Report ${firstName} (${rider.tpNumber}) for not paying their ${formatRm(breakdown.perPersonCurrent)} share? This flags their verified APU account until they settle.`
+      )
+    ) {
+      return;
+    }
+    setActionBusyRiderId(rider.userId);
+    try {
+      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
+        updateDemoSandbox((prev) => ({
+          ...prev,
+          rider: prev.rider
+            ? {
+                ...prev.rider,
+                unpaidFlagged: true,
+                unpaidFlags: (prev.rider.unpaidFlags ?? 0) + (prev.rider.unpaidFlagged ? 0 : 1),
+              }
+            : null,
+        }));
+      } else {
+        await dataService.flagUnpaidParticipant(
+          lobby.id,
+          rider.userId,
+          rider.fullName,
+          currentUser,
+          breakdown.perPersonCurrent
+        );
+        await onRefresh();
+      }
+      setInspectRider(null);
+      flashNotice(`Flagged ${firstName}’s unpaid share on their APU account.`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not flag unpaid share.');
+    } finally {
+      setActionBusyRiderId(null);
+    }
+  };
+
+  const handleSendPaymentReminder = async () => {
+    if (!isHost || unpaidCoRiders.length === 0 || sendingReminder) return;
+    const names = unpaidCoRiders.map((r) => r.fullName.split(' ')[0]).join(', ');
+    const reminderText = `Payment reminder for ${names}: please transfer your ${formatRm(breakdown.perPersonCurrent)} share via the DuitNow / TnG QR above and upload your receipt before boarding.`;
+    setSendingReminder(true);
+    try {
+      await dataService.sendMessage(currentUser, lobby.id, reminderText);
+      await onRefresh();
+      flashNotice(`Payment reminder sent to ${names} in lobby chat.`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not send reminder.');
+    } finally {
+      setSendingReminder(false);
     }
   };
 
@@ -497,7 +649,7 @@ export function RideLobbyView({
     if (!raw) return;
     const parsed = parseSharedRideText(raw, true);
     if (!parsed) {
-      flashNotice('Paste a Grab, Bolt, AirAsia Move, or Maxim "Share My Ride" link or message.');
+      flashNotice('Paste a Grab, Bolt, inDrive, AirAsia Move, or Maxim "Share My Ride" link or message.');
       return;
     }
 
@@ -548,7 +700,7 @@ export function RideLobbyView({
       if (!analysis.ok || !analysis.dataUrl) {
         flashNotice(
           analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, AirAsia Move, or Maxim fare screenshot.'
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.'
         );
         return;
       }
@@ -584,7 +736,7 @@ export function RideLobbyView({
       if (!analysis.ok || !analysis.dataUrl) {
         flashNotice(
           analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, AirAsia Move, or Maxim booking screenshot.'
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim booking screenshot.'
         );
         return;
       }
@@ -633,14 +785,33 @@ export function RideLobbyView({
       handleResetDemoSandbox();
       return;
     }
+    if (isSeatLocked) {
+      flashNotice('Your seat is locked once the ride is booked. Message your host in chat.');
+      return;
+    }
+
+    const willTriggerLateCancel =
+      Boolean(myParticipant?.isReady) &&
+      displayParticipants.length > 1 &&
+      ['open', 'ready'].includes(lobby.status);
+
     const confirmMsg = isHost
       ? nextHostCandidate
-        ? `Leave this ride lobby? ${nextHostCandidate.fullName} will automatically become the new lobby host.`
+        ? lobby.status === 'booked' || lobby.status === 'on_the_way'
+          ? `This ride is already booked! Leaving will transfer host to ${nextHostCandidate.fullName}. Only leave if you coordinated in chat. Continue?`
+          : `Leave this ride lobby? ${nextHostCandidate.fullName} will automatically become the new lobby host.${willTriggerLateCancel ? ' A 15-minute cooldown will apply.' : ''}`
         : 'You are the only rider in this lobby. Leaving will cancel it. Continue?'
-      : 'Leave this Grab ride lobby?';
+      : willTriggerLateCancel
+        ? 'You already tapped “Ready at Stop” while co-riders are waiting. Leaving now will apply a 15-minute cooldown before joining another lobby. Continue?'
+        : `Leave this ${provider.name} ride lobby?`;
+
     if (!window.confirm(confirmMsg)) return;
     try {
-      await dataService.leaveLobby(currentUser, lobby.id);
+      await dataService.leaveLobby(currentUser, lobby.id, {
+        wasReady: myParticipant?.isReady,
+        hadCoRiders: displayParticipants.length > 1,
+        lobbyStatus: lobby.status,
+      });
       onLeftLobby();
     } catch (err) {
       flashNotice(err instanceof Error ? err.message : 'Could not leave ride lobby.');
@@ -933,6 +1104,187 @@ export function RideLobbyView({
           {/* Interactive Route Map + Driver Plate & Live Tracking Dock */}
           <LobbyRouteMap lobby={lobby} sharedRide={latestSharedRide} />
 
+          {/* Pre-Boarding Payment Gate Banner (Co-rider action required) */}
+          {!isHost &&
+            myParticipant &&
+            !myParticipant.hasPaid &&
+            ['booked', 'on_the_way'].includes(lobby.status) && (
+              <section
+                role="alert"
+                className="rounded-3xl p-4 border space-y-3"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--amber-soft) 65%, var(--bg-surface))',
+                  borderColor: 'color-mix(in srgb, var(--amber) 45%, transparent)',
+                }}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    style={{ color: 'var(--amber)' }}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                      Settle Your Share Before Boarding ·{' '}
+                      <span className="font-mono-num">{formatRm(breakdown.perPersonCurrent)}</span>
+                    </div>
+                    <p
+                      className="text-[11px] m-0 mt-0.5 leading-snug"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Transfer to {hostParticipant?.fullName ?? 'your host'} via DuitNow / TnG QR and
+                      upload your receipt so your seat is marked Paid.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle) && (
+                    <button
+                      type="button"
+                      onClick={() => setPayQrOpen(true)}
+                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                      Open Host QR
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceiptAnalysis(null);
+                      setReceiptTargetRider(myParticipant);
+                    }}
+                    className={`py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring ${
+                      !(hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle))
+                        ? 'col-span-2'
+                        : ''
+                    }`}
+                    style={{
+                      backgroundColor: 'var(--brand)',
+                      color: 'var(--brand-text)',
+                    }}
+                  >
+                    <Receipt className="w-3.5 h-3.5" aria-hidden="true" />
+                    Upload Receipt
+                  </button>
+                </div>
+              </section>
+            )}
+
+          {/* Upfront TnG / DuitNow Settlement Status & TP Accountability Banner (visible to all riders) */}
+          {coRiders.length > 0 &&
+            ['open', 'ready', 'booked', 'on_the_way'].includes(lobby.status) && (
+              <section
+                className="rounded-3xl p-3.5 border space-y-2.5"
+                style={{
+                  backgroundColor:
+                    unpaidCoRiders.length === 0 ? 'var(--brand-soft)' : 'var(--bg-surface)',
+                  borderColor:
+                    unpaidCoRiders.length === 0
+                      ? 'color-mix(in srgb, var(--brand) 30%, transparent)'
+                      : 'color-mix(in srgb, var(--amber) 38%, transparent)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-extrabold flex items-center gap-1.5 flex-wrap"
+                      style={{
+                        color:
+                          unpaidCoRiders.length === 0 ? 'var(--brand)' : 'var(--text-primary)',
+                      }}
+                    >
+                      {unpaidCoRiders.length === 0 ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            All {coRiders.length}/{coRiders.length} TnG / DuitNow shares settled!
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Wallet
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: 'var(--amber)' }}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            TnG / DuitNow Settlement: {paidCoRidersCount}/{coRiders.length} paid
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div
+                      className="text-[11px] mt-0.5 leading-snug"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {unpaidCoRiders.length === 0
+                        ? 'Everyone is settled up — ready for a smooth pickup.'
+                        : ['open', 'ready'].includes(lobby.status)
+                          ? `Current split ${formatRm(breakdown.perPersonCurrent)}/pax · Tied to verified APU TP IDs (unpaid shares lock future rides).`
+                          : `Waiting on ${unpaidCoRiders.map((r) => r.fullName.split(' ')[0]).join(', ')} · ${formatRm(breakdown.perPersonCurrent)} each.`}
+                    </div>
+                  </div>
+                  {isHost && unpaidCoRiders.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={sendingReminder}
+                      onClick={() => void handleSendPaymentReminder()}
+                      className="px-3 py-2 rounded-xl text-[11px] font-extrabold border-0 flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60 fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--amber-soft)',
+                        color: 'var(--amber)',
+                      }}
+                    >
+                      <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                      {sendingReminder ? 'Sending...' : 'Remind'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Settlement progress bar + QR ready status */}
+                <div className="space-y-1.5">
+                  <div
+                    className="h-1.5 rounded-full overflow-hidden"
+                    style={{ backgroundColor: 'var(--bg-elevated)' }}
+                  >
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.round((paidCoRidersCount / Math.max(1, coRiders.length)) * 100)}%`,
+                        backgroundColor:
+                          unpaidCoRiders.length === 0 ? 'var(--brand)' : 'var(--amber)',
+                      }}
+                    />
+                  </div>
+                  <div
+                    className="flex items-center justify-between gap-2 text-[10.5px] font-semibold flex-wrap"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <ShieldCheck
+                        className="w-3 h-3 shrink-0"
+                        style={{ color: 'var(--brand)' }}
+                        aria-hidden="true"
+                      />
+                      {hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle)
+                        ? 'Host TnG / DuitNow QR ready'
+                        : 'TP-verified payment tracking'}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      Phone numbers hidden
+                    </span>
+                  </div>
+                </div>
+              </section>
+            )}
+
           {/* Riders & Seat Tracker */}
           <section
             className="rounded-3xl p-4 border space-y-3"
@@ -965,6 +1317,9 @@ export function RideLobbyView({
               {displayParticipants.map((rider, i) => {
                 const canTogglePaid =
                   isHost || rider.userId === effectiveUserId;
+                const riderReliability = getRiderReliability(rider);
+                const riderHasSelfie =
+                  Boolean(rider.hasSelfieBadge) || isProfilePhotoImage(rider.avatarUrl);
                 return (
                   <div
                     key={rider.id}
@@ -975,7 +1330,7 @@ export function RideLobbyView({
                       type="button"
                       onClick={() => setInspectRider(rider)}
                       className="flex items-center gap-2.5 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer fs-focus-ring rounded-xl"
-                      aria-label={`View ${rider.fullName}'s student details and contact`}
+                      aria-label={`View ${rider.fullName}'s verified student profile`}
                     >
                       <RiderAvatar
                         fullName={rider.fullName}
@@ -984,7 +1339,7 @@ export function RideLobbyView({
                         size="sm"
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-extrabold flex items-center gap-1.5 truncate">
+                        <div className="text-xs font-extrabold flex items-center gap-1.5 flex-wrap">
                           <span className="truncate">
                             {rider.fullName}
                             {rider.userId === effectiveUserId ? ' (You)' : ''}
@@ -1000,6 +1355,30 @@ export function RideLobbyView({
                               Booker
                             </span>
                           )}
+                          {riderHasSelfie && (
+                            <span
+                              className="inline-flex items-center gap-0.5 text-[9.5px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
+                              style={{
+                                backgroundColor: 'var(--brand-soft)',
+                                color: 'var(--brand)',
+                              }}
+                              title="Optional live selfie verified (photo kept private)"
+                            >
+                              <UserCheck className="w-2.5 h-2.5" aria-hidden="true" />
+                              Selfie ✓
+                            </span>
+                          )}
+                          {(rider.unpaidFlagged || (rider.unpaidFlags ?? 0) > 0) && (
+                            <span
+                              className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
+                              style={{
+                                backgroundColor: 'var(--danger-soft)',
+                                color: 'var(--danger)',
+                              }}
+                            >
+                              Unpaid Flag
+                            </span>
+                          )}
                           {demoSandbox.rider && rider.userId === demoSandbox.rider.userId && (
                             <span
                               className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
@@ -1013,14 +1392,31 @@ export function RideLobbyView({
                           )}
                         </div>
                         <div
-                          className="text-[11px] font-mono-num flex items-center gap-1"
+                          className="text-[11px] font-mono-num flex items-center gap-1 flex-wrap mt-0.5"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           <ShieldCheck
-                            className="w-3 h-3"
+                            className="w-3 h-3 shrink-0"
                             style={{ color: 'var(--brand)' }}
                           />
-                          {rider.tpNumber} · Seat #{i + 1}
+                          <span>
+                            {rider.tpNumber} · Seat #{i + 1}
+                          </span>
+                          <span
+                            className="font-sans font-bold"
+                            style={{
+                              color:
+                                riderReliability.tone === 'danger'
+                                  ? 'var(--danger)'
+                                  : riderReliability.tone === 'amber'
+                                    ? 'var(--amber)'
+                                    : riderReliability.tone === 'brand'
+                                      ? 'var(--brand)'
+                                      : 'var(--text-muted)',
+                            }}
+                          >
+                            · {riderReliability.shortLabel}
+                          </span>
                         </div>
                       </div>
                     </button>
@@ -1079,10 +1475,10 @@ export function RideLobbyView({
                           ) : rider.userId === effectiveUserId ? (
                             <>
                               <Receipt className="w-3 h-3" aria-hidden="true" />
-                              <span>Upload Receipt</span>
+                              <span>Pay {formatRm(breakdown.perPersonCurrent)}</span>
                             </>
                           ) : (
-                            <span>Unpaid</span>
+                            <span>Unpaid · {formatRm(breakdown.perPersonCurrent)}</span>
                           )}
                         </button>
                       )}
@@ -1112,6 +1508,96 @@ export function RideLobbyView({
                 </div>
               ))}
             </div>
+
+            {/* Flexible Early-Departure Banner: don't wait for all 4 seats */}
+            {['open', 'ready'].includes(lobby.status) &&
+              displayParticipants.length >= 2 &&
+              seatsLeft > 0 && (
+                <div
+                  className="rounded-2xl p-3 border space-y-2.5"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--brand-soft) 45%, var(--bg-surface))',
+                    borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                        Don’t want to wait? Go now with {displayParticipants.length} riders
+                      </div>
+                      <p
+                        className="text-[11px] m-0 mt-0.5 leading-snug"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        Already{' '}
+                        <strong className="font-mono-num" style={{ color: 'var(--brand)' }}>
+                          {formatRm(breakdown.perPersonCurrent)}/pax
+                        </strong>{' '}
+                        (save{' '}
+                        {Math.round(
+                          ((displayParticipants.length - 1) / displayParticipants.length) * 100
+                        )}
+                        % vs solo) — no need to wait for {lobby.maxSeats}/{lobby.maxSeats}.
+                      </p>
+                    </div>
+                  </div>
+                  {isHost ? (
+                    <button
+                      type="button"
+                      disabled={savingBooking}
+                      onClick={() => void handleSaveBookingDetails('booked')}
+                      className="w-full py-2 px-3 rounded-xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--brand)',
+                        color: 'var(--brand-text)',
+                      }}
+                    >
+                      <Car className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        Book {provider.name} Now with {displayParticipants.length} Riders (
+                        {formatRm(breakdown.perPersonCurrent)}/pax)
+                      </span>
+                    </button>
+                  ) : (
+                    myParticipant && (
+                      <button
+                        type="button"
+                        disabled={sendingMsg}
+                        onClick={() =>
+                          void handleSendChat(
+                            undefined,
+                            `I'm happy to book now with ${displayParticipants.length} riders (${formatRm(breakdown.perPersonCurrent)}/pax) — no need to wait!`
+                          ).then(() => flashNotice('Let the host know you’re ready to book now!'))
+                        }
+                        className="w-full py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'color-mix(in srgb, var(--brand) 35%, transparent)',
+                          color: 'var(--brand)',
+                        }}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          Vote: Let’s Go Now ({formatRm(breakdown.perPersonCurrent)}/pax)
+                        </span>
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+
+            {/* Anti-Flaking & Seat Lock Micro-Reassurance */}
+            {['open', 'ready'].includes(lobby.status) && (
+              <div
+                className="text-[10.5px] flex items-center gap-1.5 pt-0.5"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Lock className="w-3 h-3 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                <span>
+                  Seats lock once booked · Late cancels after Ready trigger a 15-min cooldown tied to TP ID
+                </span>
+              </div>
+            )}
 
             {/* Demo simulator button */}
             {isDemo && seatsLeft > 0 && ['open', 'ready'].includes(lobby.status) && (
@@ -1190,6 +1676,55 @@ export function RideLobbyView({
                 </div>
               )}
             </div>
+
+            {/* Flexible Departure Split Preview: compare 2, 3, 4 (or 6) riders live */}
+            {['open', 'ready'].includes(lobby.status) && seatsLeft > 0 && (
+              <div
+                className="grid gap-1.5"
+                style={{
+                  gridTemplateColumns:
+                    lobby.maxSeats === 6 ? 'repeat(4, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))',
+                }}
+                aria-label="Live split preview by rider count"
+              >
+                {(lobby.maxSeats === 6 ? [2, 3, 4, 6] : [2, 3, 4]).map((count) => {
+                  const isCurrent = breakdown.currentRiders === count;
+                  const perPax = breakdown.totalFare / count;
+                  const savePct = Math.round(((count - 1) / count) * 100);
+                  return (
+                    <div
+                      key={count}
+                      className="rounded-xl px-2 py-2 border text-center"
+                      style={{
+                        backgroundColor: isCurrent ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                        borderColor: isCurrent
+                          ? 'color-mix(in srgb, var(--brand) 38%, transparent)'
+                          : 'var(--border-subtle)',
+                      }}
+                    >
+                      <div
+                        className="text-[10px] font-bold"
+                        style={{ color: isCurrent ? 'var(--brand)' : 'var(--text-muted)' }}
+                      >
+                        {count} riders{isCurrent ? ' · Now' : ''}
+                      </div>
+                      <div
+                        className="text-xs font-black font-mono-num mt-0.5"
+                        style={{ color: isCurrent ? 'var(--brand)' : 'var(--text-primary)' }}
+                      >
+                        {formatRm(perPax)}
+                      </div>
+                      <div
+                        className="text-[9.5px] font-semibold"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        -{savePct}% vs solo
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Verified Fare Screenshot Proof (EVERY rider in lobby can inspect & upload a fresh fare screenshot to update live) */}
             <div
@@ -1472,8 +2007,24 @@ export function RideLobbyView({
                 className="pt-3 mt-1 border-t space-y-3"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
-                  Host Controls — Upload Booking Screenshot
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                    Host Controls — Upload Booking Screenshot
+                  </div>
+                  {['open', 'ready'].includes(lobby.status) && coRiders.length > 0 && (
+                    <span
+                      className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                      style={
+                        unreadyCoRiders.length === 0
+                          ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
+                          : { backgroundColor: 'var(--amber-soft)', color: 'var(--amber)' }
+                      }
+                    >
+                      {unreadyCoRiders.length === 0
+                        ? `All ${coRiders.length}/${coRiders.length} Ready ✓`
+                        : `${coRiders.length - unreadyCoRiders.length}/${coRiders.length} Ready`}
+                    </span>
+                  )}
                 </div>
 
                 {/* Primary Booking Screenshot Upload (auto-reads plate, car model, app & updated fare) */}
@@ -1548,23 +2099,14 @@ export function RideLobbyView({
                       )}
                       <span className="truncate">{proofAnalysis.summary}</span>
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {proofAnalysis.checks.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl px-2 py-1 flex items-center gap-1.5 text-[10.5px] font-bold min-w-0"
-                          style={{
-                            backgroundColor: c.passed
-                              ? 'var(--brand-soft)'
-                              : 'var(--danger-soft)',
-                            color: c.passed ? 'var(--brand)' : 'var(--danger)',
-                          }}
-                        >
-                          <span aria-hidden="true">{c.passed ? '✓' : '✕'}</span>
-                          <span className="truncate">{c.detail}</span>
-                        </div>
-                      ))}
-                    </div>
+                    {!proofAnalysis.ok && proofAnalysis.reason && (
+                      <p
+                        className="text-[11px] m-0 leading-snug"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {proofAnalysis.reason}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1603,7 +2145,7 @@ export function RideLobbyView({
 
                 <div>
                   <span className="block text-[11px] font-bold mb-1">Ride App Used</span>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {RIDE_PROVIDERS.map((p) => {
                       const active = providerInput === p.id;
                       return (
@@ -1611,7 +2153,7 @@ export function RideLobbyView({
                           key={p.id}
                           type="button"
                           onClick={() => setProviderInput(p.id)}
-                          className="py-1.5 px-1 rounded-xl text-[10.5px] font-extrabold border cursor-pointer truncate fs-focus-ring"
+                          className="flex-1 min-w-[30%] py-1.5 px-1.5 rounded-xl text-[10.5px] font-extrabold border cursor-pointer truncate fs-focus-ring"
                           style={
                             active
                               ? {
@@ -1764,35 +2306,84 @@ export function RideLobbyView({
             )}
           </section>
 
-          {/* Leave / Cancel button */}
+          {/* Leave / Seat Lock section */}
           {lobby.status !== 'completed' && (
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={handleLeave}
-                className="w-full py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer fs-focus-ring"
+            isSeatLocked ? (
+              <div
+                className="rounded-3xl p-4 border space-y-2.5"
                 style={{
-                  backgroundColor: 'var(--danger-soft)',
-                  borderColor: 'transparent',
-                  color: 'var(--danger)',
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
                 }}
               >
-                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                {isHost && !nextHostCandidate ? 'Cancel Ride Lobby' : 'Leave Ride Lobby'}
-              </button>
-              {isHost && nextHostCandidate && (
-                <p
-                  className="text-[11px] text-center m-0"
-                  style={{ color: 'var(--text-muted)' }}
+                <div className="flex items-start gap-2.5">
+                  <Lock
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    style={{ color: 'var(--brand)' }}
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <div className="text-xs font-extrabold">Seat Locked — Ride Already Booked</div>
+                    <p
+                      className="text-[11px] m-0 mt-0.5 leading-relaxed"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Leaving is locked once the driver is booked to protect co-riders from
+                      last-minute flaking. Need help? Coordinate with your host in lobby chat.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('chat')}
+                  className="w-full py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer fs-focus-ring"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
-                  Other riders have joined — leaving will transfer host to{' '}
-                  <strong style={{ color: 'var(--text-secondary)' }}>
-                    {nextHostCandidate.fullName}
-                  </strong>
-                  .
-                </p>
-              )}
-            </div>
+                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  Open Lobby Chat
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={handleLeave}
+                  className="w-full py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer fs-focus-ring"
+                  style={{
+                    backgroundColor: 'var(--danger-soft)',
+                    borderColor: 'transparent',
+                    color: 'var(--danger)',
+                  }}
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isHost && !nextHostCandidate ? 'Cancel Ride Lobby' : 'Leave Ride Lobby'}
+                </button>
+                {myParticipant?.isReady && displayParticipants.length > 1 && ['open', 'ready'].includes(lobby.status) && (
+                  <p
+                    className="text-[11px] text-center m-0"
+                    style={{ color: 'var(--amber)' }}
+                  >
+                    You’ve tapped Ready — leaving now applies a 15-min cooldown.
+                  </p>
+                )}
+                {isHost && nextHostCandidate && (
+                  <p
+                    className="text-[11px] text-center m-0"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Other riders have joined — leaving will transfer host to{' '}
+                    <strong style={{ color: 'var(--text-secondary)' }}>
+                      {nextHostCandidate.fullName}
+                    </strong>
+                    .
+                  </p>
+                )}
+              </div>
+            )
           )}
         </div>
       ) : (
@@ -1919,6 +2510,14 @@ export function RideLobbyView({
               borderColor: 'var(--border-subtle)',
             }}
           >
+            <div
+              className="flex items-center justify-center gap-1.5 text-[10.5px] font-semibold"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <Lock className="w-3 h-3 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+              <span>Phone numbers stay private — coordinate safely here in FairShare chat</span>
+            </div>
+
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
               {QUICK_CHAT_CHIPS.map((chip) => (
                 <button
@@ -2039,7 +2638,7 @@ export function RideLobbyView({
         </ModalDialog>
       )}
 
-      {/* Verified Rider Face Photo & Contact Modal */}
+      {/* Verified Rider Profile & Host Controls Modal (Phone Kept Private) */}
       {inspectRider && (
         <ModalDialog
           open={Boolean(inspectRider)}
@@ -2063,6 +2662,16 @@ export function RideLobbyView({
                 <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Verified {inspectRider.tpNumber}
               </span>
+              {(Boolean(inspectRider.hasSelfieBadge) ||
+                isProfilePhotoImage(inspectRider.avatarUrl)) && (
+                <span
+                  className="inline-flex items-center gap-1 text-xs font-bold px-3 py-1 rounded-full"
+                  style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                >
+                  <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  Selfie Verified
+                </span>
+              )}
               {inspectRider.isReady && (
                 <span
                   className="text-xs font-bold px-3 py-1 rounded-full"
@@ -2073,44 +2682,170 @@ export function RideLobbyView({
               )}
             </div>
 
-            {isValidMalaysiaPhone(inspectRider.phoneNumber) &&
-              inspectRider.userId !== effectiveUserId && (
-                <div className="w-full space-y-2">
-                  <div className="text-xs font-mono-num font-bold" style={{ color: 'var(--text-secondary)' }}>
-                    {formatMalaysiaPhone(inspectRider.phoneNumber)}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <a
-                      href={buildWhatsAppLink(
-                        inspectRider.phoneNumber,
-                        `Hi ${inspectRider.fullName.split(' ')[0]}, I'm in your FairShare Grab lobby #${lobby.shortCode}!`
-                      )}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 no-underline"
-                      style={{
-                        backgroundColor: 'var(--brand)',
-                        color: 'var(--brand-text)',
-                      }}
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                      WhatsApp
-                    </a>
-                    <a
-                      href={`tel:${inspectRider.phoneNumber.replace(/[^+\d]/g, '')}`}
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 no-underline"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <Phone className="w-3.5 h-3.5" aria-hidden="true" />
-                      Call
-                    </a>
-                  </div>
+            {/* TP-Linked Reliability Record */}
+            <div className="w-full grid grid-cols-3 gap-2">
+              <div
+                className="rounded-2xl p-2.5 border text-center"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div className="text-sm font-black font-mono-num" style={{ color: 'var(--brand)' }}>
+                  {inspectRider.ridesCompleted ?? 0}
                 </div>
-              )}
+                <div className="text-[10px] font-semibold mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Shared Rides
+                </div>
+              </div>
+              <div
+                className="rounded-2xl p-2.5 border text-center"
+                style={{
+                  backgroundColor:
+                    (inspectRider.lateCancels ?? 0) > 0 ? 'var(--amber-soft)' : 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div
+                  className="text-sm font-black font-mono-num"
+                  style={{
+                    color:
+                      (inspectRider.lateCancels ?? 0) > 0 ? 'var(--amber)' : 'var(--text-primary)',
+                  }}
+                >
+                  {inspectRider.lateCancels ?? 0}
+                </div>
+                <div className="text-[10px] font-semibold mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Late Cancels
+                </div>
+              </div>
+              <div
+                className="rounded-2xl p-2.5 border text-center"
+                style={{
+                  backgroundColor:
+                    inspectRider.unpaidFlagged || (inspectRider.unpaidFlags ?? 0) > 0
+                      ? 'var(--danger-soft)'
+                      : 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div
+                  className="text-sm font-black font-mono-num"
+                  style={{
+                    color:
+                      inspectRider.unpaidFlagged || (inspectRider.unpaidFlags ?? 0) > 0
+                        ? 'var(--danger)'
+                        : 'var(--text-primary)',
+                  }}
+                >
+                  {Math.max(inspectRider.unpaidFlags ?? 0, inspectRider.unpaidFlagged ? 1 : 0)}
+                </div>
+                <div className="text-[10px] font-semibold mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Unpaid Flags
+                </div>
+              </div>
+            </div>
+
+            {/* Phone privacy guarantee + in-app chat CTA */}
+            <div
+              className="w-full rounded-2xl p-3 border text-left flex items-start gap-2.5"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <Lock
+                className="w-4 h-4 shrink-0 mt-0.5"
+                style={{ color: 'var(--brand)' }}
+                aria-hidden="true"
+              />
+              <div className="text-[11.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                <strong style={{ color: 'var(--text-primary)' }}>Phone number kept private.</strong>{' '}
+                Coordinate safely inside the FairShare lobby chat without sharing personal contact details.
+              </div>
+            </div>
+
+            {inspectRider.userId !== effectiveUserId && (
+              <div className="w-full space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectRider(null);
+                    setActiveTab('chat');
+                  }}
+                  className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
+                  style={{
+                    backgroundColor: 'var(--brand)',
+                    color: 'var(--brand-text)',
+                  }}
+                >
+                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  Message in Lobby Chat
+                </button>
+
+                {/* Host anti-flaking action: remove unresponsive rider before booking */}
+                {isHost &&
+                  !inspectRider.isHost &&
+                  ['open', 'ready'].includes(lobby.status) && (
+                    <button
+                      type="button"
+                      disabled={actionBusyRiderId === inspectRider.userId}
+                      onClick={() => void handleRemoveParticipant(inspectRider)}
+                      className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                      style={{
+                        backgroundColor: 'var(--danger-soft)',
+                        color: 'var(--danger)',
+                      }}
+                    >
+                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                      {actionBusyRiderId === inspectRider.userId
+                        ? 'Removing...'
+                        : 'Remove Unresponsive Rider'}
+                    </button>
+                  )}
+
+                {/* Host payment accountability controls once ride is booked / on_the_way / completed */}
+                {isHost &&
+                  !inspectRider.isHost &&
+                  !inspectRider.hasPaid &&
+                  ['booked', 'on_the_way', 'completed'].includes(lobby.status) && (
+                    <div className="grid grid-cols-1 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={actionBusyRiderId === inspectRider.userId}
+                        onClick={() => void handleConfirmPaymentDirect(inspectRider)}
+                        className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                        style={{
+                          backgroundColor: 'var(--brand-soft)',
+                          borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
+                          color: 'var(--brand)',
+                        }}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Confirm Payment Received ({formatRm(breakdown.perPersonCurrent)})
+                      </button>
+
+                      {!inspectRider.unpaidFlagged && (
+                        <button
+                          type="button"
+                          disabled={actionBusyRiderId === inspectRider.userId}
+                          onClick={() => void handleFlagUnpaid(inspectRider)}
+                          className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                          style={{
+                            backgroundColor: 'var(--danger-soft)',
+                            color: 'var(--danger)',
+                          }}
+                        >
+                          <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+                          {actionBusyRiderId === inspectRider.userId
+                            ? 'Flagging...'
+                            : 'Flag Unpaid Share on APU Account'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
         </ModalDialog>
       )}
@@ -2249,24 +2984,6 @@ export function RideLobbyView({
                         </p>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {receiptAnalysis.checks.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl px-2 py-1.5 flex items-center gap-1 text-[10.5px] font-bold min-w-0"
-                          style={{
-                            backgroundColor: c.passed
-                              ? 'var(--brand-soft)'
-                              : 'var(--danger-soft)',
-                            color: c.passed ? 'var(--brand)' : 'var(--danger)',
-                          }}
-                        >
-                          <span aria-hidden="true">{c.passed ? '✓' : '✕'}</span>
-                          <span className="truncate">{c.detail}</span>
-                        </div>
-                      ))}
-                    </div>
                   </div>
                 )}
 
@@ -2304,6 +3021,26 @@ export function RideLobbyView({
                     </div>
                   </div>
                 </label>
+
+                {/* Host override: confirm directly if they already saw the transfer on their phone */}
+                {isHost && receiptTargetRider.userId !== effectiveUserId && (
+                  <button
+                    type="button"
+                    disabled={actionBusyRiderId === receiptTargetRider.userId}
+                    onClick={() => void handleConfirmPaymentDirect(receiptTargetRider)}
+                    className="w-full py-2.5 px-4 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                    style={{
+                      backgroundColor: 'var(--brand-soft)',
+                      borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
+                      color: 'var(--brand)',
+                    }}
+                  >
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                    {actionBusyRiderId === receiptTargetRider.userId
+                      ? 'Confirming...'
+                      : `Host: Confirm Received ${formatRm(breakdown.perPersonCurrent)} Directly`}
+                  </button>
+                )}
               </>
             )}
           </div>

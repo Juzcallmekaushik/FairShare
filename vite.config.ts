@@ -12,10 +12,14 @@ export default defineConfig({
       includeAssets: [
         'favicon.png',
         'logo.png',
+        'sw-notifications.js',
         'icons/icon-192.png',
         'icons/icon-512.png',
         'icons/icon-maskable.png',
       ],
+      workbox: {
+        importScripts: ['/sw-notifications.js'],
+      },
       manifest: {
         name: 'FairShare',
         short_name: 'FairShare',

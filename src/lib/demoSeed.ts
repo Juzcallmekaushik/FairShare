@@ -1,4 +1,10 @@
-import type { RideLobby, RideMessage, StopReport, StudentProfile } from '../types';
+import type {
+  FareSpotQuote,
+  RideLobby,
+  RideMessage,
+  StopReport,
+  StudentProfile,
+} from '../types';
 
 export const DEMO_BOT_STUDENTS: StudentProfile[] = [
   {
@@ -8,7 +14,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP068412',
     gender: 'male',
     avatarUrl: '',
-    phoneNumber: '012-348 9912',
+    phoneNumber: '',
     paymentHandle: 'DuitNow / TnG: 012-348 9912',
     ridesCompleted: 14,
     totalSavedRm: 126.5,
@@ -20,7 +26,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP071204',
     gender: 'female',
     avatarUrl: '',
-    phoneNumber: '017-821 4409',
+    phoneNumber: '',
     paymentHandle: 'TnG eWallet: 017-821 4409',
     ridesCompleted: 9,
     totalSavedRm: 84.0,
@@ -32,7 +38,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP069831',
     gender: 'female',
     avatarUrl: '',
-    phoneNumber: '016-552 3018',
+    phoneNumber: '',
     paymentHandle: 'DuitNow: 016-552 3018',
     ridesCompleted: 18,
     totalSavedRm: 162.75,
@@ -44,7 +50,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP072519',
     gender: 'male',
     avatarUrl: '',
-    phoneNumber: '011-2304 7781',
+    phoneNumber: '',
     paymentHandle: 'TnG: 011-2304 7781',
     ridesCompleted: 6,
     totalSavedRm: 52.0,
@@ -56,7 +62,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP070114',
     gender: 'female',
     avatarUrl: '',
-    phoneNumber: '019-410 6623',
+    phoneNumber: '',
     paymentHandle: 'DuitNow: 019-410 6623',
     ridesCompleted: 11,
     totalSavedRm: 99.2,
@@ -68,7 +74,7 @@ export const DEMO_BOT_STUDENTS: StudentProfile[] = [
     tpNumber: 'TP073880',
     gender: 'male',
     avatarUrl: '',
-    phoneNumber: '014-662 1904',
+    phoneNumber: '',
     paymentHandle: 'DuitNow: 014-662 1904',
     ridesCompleted: 7,
     totalSavedRm: 64.5,
@@ -79,6 +85,7 @@ export function createInitialDemoState(): {
   lobbies: RideLobby[];
   messages: Record<string, RideMessage[]>;
   reports: StopReport[];
+  fareQuotes: FareSpotQuote[];
 } {
   const now = Date.now();
   const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString();
@@ -120,6 +127,10 @@ export function createInitialDemoState(): {
           isHost: true,
           isReady: true,
           hasPaid: true,
+          ridesCompleted: aiman.ridesCompleted,
+          lateCancels: 0,
+          unpaidFlags: 0,
+          hasSelfieBadge: true,
           joinedAt: minsAgo(4),
         },
         {
@@ -134,7 +145,11 @@ export function createInitialDemoState(): {
           paymentHandle: marcus.paymentHandle,
           isHost: false,
           isReady: true,
-          hasPaid: false,
+          hasPaid: true,
+          ridesCompleted: marcus.ridesCompleted,
+          lateCancels: 0,
+          unpaidFlags: 0,
+          hasSelfieBadge: true,
           joinedAt: minsAgo(2),
         },
         {
@@ -150,6 +165,10 @@ export function createInitialDemoState(): {
           isHost: false,
           isReady: false,
           hasPaid: false,
+          ridesCompleted: chloe.ridesCompleted,
+          lateCancels: 0,
+          unpaidFlags: 0,
+          hasSelfieBadge: false,
           joinedAt: minsAgo(1),
         },
       ],
@@ -448,5 +467,74 @@ export function createInitialDemoState(): {
     },
   ];
 
-  return { lobbies, messages, reports };
+  const fareQuotes: FareSpotQuote[] = [
+    {
+      id: 'fq-1',
+      stopId: 'lrt-bj',
+      direction: 'to_apu',
+      rideProvider: 'bolt',
+      vehicleType: 'grab_4',
+      fareRm: 9.5,
+      userId: marcus.id,
+      reporterName: marcus.fullName,
+      createdAt: minsAgo(4),
+    },
+    {
+      id: 'fq-2',
+      stopId: 'lrt-bj',
+      direction: 'to_apu',
+      rideProvider: 'grab',
+      vehicleType: 'grab_4',
+      fareRm: 12.5,
+      userId: aiman.id,
+      reporterName: aiman.fullName,
+      createdAt: minsAgo(7),
+    },
+    {
+      id: 'fq-2b',
+      stopId: 'lrt-bj',
+      direction: 'to_apu',
+      rideProvider: 'indrive',
+      vehicleType: 'grab_4',
+      fareRm: 9.0,
+      userId: priya.id,
+      reporterName: priya.fullName,
+      createdAt: minsAgo(5),
+    },
+    {
+      id: 'fq-3',
+      stopId: 'lrt-bj',
+      direction: 'to_apu',
+      rideProvider: 'airasia',
+      vehicleType: 'grab_4',
+      fareRm: 11.0,
+      userId: chloe.id,
+      reporterName: chloe.fullName,
+      createdAt: minsAgo(12),
+    },
+    {
+      id: 'fq-4',
+      stopId: 'one-south',
+      direction: 'to_apu',
+      rideProvider: 'bolt',
+      vehicleType: 'grab_4',
+      fareRm: 10.0,
+      userId: priya.id,
+      reporterName: priya.fullName,
+      createdAt: minsAgo(6),
+    },
+    {
+      id: 'fq-5',
+      stopId: 'one-south',
+      direction: 'to_apu',
+      rideProvider: 'grab',
+      vehicleType: 'grab_4',
+      fareRm: 13.0,
+      userId: nurul.id,
+      reporterName: nurul.fullName,
+      createdAt: minsAgo(9),
+    },
+  ];
+
+  return { lobbies, messages, reports, fareQuotes };
 }

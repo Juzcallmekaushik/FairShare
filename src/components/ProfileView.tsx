@@ -1,11 +1,13 @@
 import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   ImagePlus,
   Loader2,
   Lock,
   LogOut,
+  MapPin,
   Moon,
   Phone,
   QrCode,
@@ -13,18 +15,21 @@ import {
   ShieldCheck,
   Sun,
   Monitor,
+  UserCheck,
   Wallet,
-  XCircle,
 } from 'lucide-react';
 import { dataService } from '../lib/dataService';
 import {
   analyzeAndCropPaymentQr,
   type QrAnalysisResult,
 } from '../lib/qrVerification';
+import type { BrowserNotificationPermission } from '../lib/stopProximityAlerts';
 import {
   formatMalaysiaPhone,
   formatRm,
+  getRiderReliability,
   isPaymentQrImage,
+  isProfilePhotoImage,
   isValidMalaysiaPhone,
 } from '../lib/utils';
 import { RiderAvatar } from './RiderAvatar';
@@ -37,6 +42,11 @@ interface ProfileViewProps {
   onProfileUpdated: (next: StudentProfile) => void;
   onSignOut: () => void;
   onResetDemo?: () => void;
+  stopAlertsEnabled?: boolean;
+  notificationPermission?: BrowserNotificationPermission;
+  locationAlertStatus?: 'idle' | 'watching' | 'denied' | 'unsupported';
+  onToggleStopAlerts?: (nextEnabled: boolean) => void;
+  onTestStopAlert?: () => void;
 }
 
 export function ProfileView({
@@ -45,6 +55,11 @@ export function ProfileView({
   onChangeTheme,
   onProfileUpdated,
   onSignOut,
+  stopAlertsEnabled = false,
+  notificationPermission = 'default',
+  locationAlertStatus = 'idle',
+  onToggleStopAlerts,
+  onTestStopAlert,
 }: ProfileViewProps) {
   const [fullName, setFullName] = useState(profile.fullName);
   const [phoneNumber, setPhoneNumber] = useState(profile.phoneNumber);
@@ -55,6 +70,8 @@ export function ProfileView({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const qrInputId = useId();
+  const hasSelfieBadge = isProfilePhotoImage(profile.avatarUrl);
+  const reliability = getRiderReliability(profile);
 
   const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -149,24 +166,151 @@ export function ProfileView({
           <div className="min-w-0">
             <h1 className="text-lg font-extrabold m-0 truncate">{profile.fullName}</h1>
             <p className="text-xs opacity-85 m-0 truncate">{profile.email}</p>
+            <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+              {hasSelfieBadge && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/18 text-white">
+                  <UserCheck className="w-3 h-3" aria-hidden="true" />
+                  Selfie Verified
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/20 text-emerald-100">
+                {reliability.label}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 mt-5">
-          <div className="rounded-2xl p-3 bg-white/12">
-            <div className="text-[11px] opacity-80 font-semibold">Saved This Month</div>
-            <div className="text-xl font-black font-mono-num mt-0.5">
+        <div className="grid grid-cols-3 gap-2 mt-5">
+          <div className="rounded-2xl p-2.5 bg-white/12">
+            <div className="text-[10.5px] opacity-80 font-semibold">Saved</div>
+            <div className="text-lg font-black font-mono-num mt-0.5">
               {formatRm(profile.totalSavedRm)}
             </div>
           </div>
-          <div className="rounded-2xl p-3 bg-white/12">
-            <div className="text-[11px] opacity-80 font-semibold">Shared Rides</div>
-            <div className="text-xl font-black font-mono-num mt-0.5">
-              {profile.ridesCompleted} trips
+          <div className="rounded-2xl p-2.5 bg-white/12">
+            <div className="text-[10.5px] opacity-80 font-semibold">Trips</div>
+            <div className="text-lg font-black font-mono-num mt-0.5">
+              {profile.ridesCompleted}
+            </div>
+          </div>
+          <div className="rounded-2xl p-2.5 bg-white/12">
+            <div className="text-[10.5px] opacity-80 font-semibold">Late / Unpaid</div>
+            <div className="text-lg font-black font-mono-num mt-0.5">
+              {profile.lateCancels ?? 0} / {profile.unpaidFlags ?? 0}
             </div>
           </div>
         </div>
       </section>
+
+      {/* Bus Stop Arrival Alerts Card */}
+      {onToggleStopAlerts && (
+        <section
+          className="rounded-3xl p-4 border space-y-3"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <Bell className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                <h2 className="text-sm font-extrabold m-0">Bus Stop Arrival Alerts</h2>
+              </div>
+              <p className="text-[11px] m-0 mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                Automatically nudges you within 200m of any APU bus stop so you never forget FairShare when the queue is long.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={stopAlertsEnabled}
+              onClick={() => onToggleStopAlerts(!stopAlertsEnabled)}
+              className="px-3 py-1.5 rounded-full text-xs font-extrabold border-0 cursor-pointer shrink-0 fs-focus-ring transition-colors"
+              style={
+                stopAlertsEnabled
+                  ? { backgroundColor: 'var(--brand)', color: 'var(--brand-text)' }
+                  : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+              }
+            >
+              {stopAlertsEnabled ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] font-bold">
+            <span
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full"
+              style={
+                notificationPermission === 'granted'
+                  ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
+                  : notificationPermission === 'denied'
+                    ? { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
+                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+              }
+            >
+              <Bell className="w-3 h-3" aria-hidden="true" />
+              {notificationPermission === 'granted'
+                ? 'Notifications Allowed'
+                : notificationPermission === 'denied'
+                  ? 'Notifications Blocked'
+                  : notificationPermission === 'unsupported'
+                    ? 'In-App Alerts Only'
+                    : 'Notifications Not Set'}
+            </span>
+            <span
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full"
+              style={
+                locationAlertStatus === 'watching'
+                  ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
+                  : locationAlertStatus === 'denied'
+                    ? { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
+                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+              }
+            >
+              <MapPin className="w-3 h-3" aria-hidden="true" />
+              {locationAlertStatus === 'watching'
+                ? 'GPS Active · 200m'
+                : locationAlertStatus === 'denied'
+                  ? 'Location Blocked'
+                  : 'GPS Paused'}
+            </span>
+          </div>
+
+          <div
+            className="rounded-2xl p-3 text-[11px] leading-relaxed space-y-1"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <div>
+              <strong style={{ color: 'var(--text-primary)' }}>When a lobby is open:</strong>{' '}
+              “Queue too long? Don’t worry, there is a lobby open waiting for people. Join Now!”
+            </div>
+            <div>
+              <strong style={{ color: 'var(--text-primary)' }}>When no lobby exists yet:</strong>{' '}
+              “Queue too long? Be the first to start a lobby!”
+            </div>
+          </div>
+
+          {onTestStopAlert && (
+            <button
+              type="button"
+              onClick={onTestStopAlert}
+              className="w-full py-2.5 px-3.5 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
+              style={{
+                backgroundColor: 'var(--brand-soft)',
+                borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
+                color: 'var(--brand)',
+              }}
+            >
+              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Test Bus-Stop Notification Now</span>
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Edit Profile & DuitNow Settings */}
       <form
@@ -220,15 +364,21 @@ export function ProfileView({
         </div>
 
         <div>
-          <label htmlFor="prof-phone" className="block text-xs font-bold mb-1">
-            WhatsApp / Mobile Number
+          <label htmlFor="prof-phone" className="text-xs font-bold mb-1 flex items-center gap-1.5">
+            Mobile Number
+            <span
+              className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+              style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+            >
+              Private
+            </span>
           </label>
           <span
             id="prof-phone-hint"
             className="block text-[11px] mb-1.5"
             style={{ color: 'var(--text-muted)' }}
           >
-            Visible only to matched riders inside your active lobby
+            Kept private for account verification only — never shown to other riders.
           </span>
           <div className="fs-input-wrap relative">
             <Phone
@@ -295,7 +445,7 @@ export function ProfileView({
                   </div>
                   <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                     {uploadingQr
-                      ? 'Checking DuitNow payload & CRC'
+                      ? 'Verifying DuitNow QR...'
                       : qrAnalysis?.ok && qrAnalysis.recipientName
                         ? qrAnalysis.recipientName
                         : 'Ready for lobby fare splits'}
@@ -345,56 +495,6 @@ export function ProfileView({
               <ImagePlus className="w-4 h-4" style={{ color: 'var(--brand)' }} aria-hidden="true" />
               <span>{uploadingQr ? 'Verifying QR...' : 'Upload DuitNow / TnG QR Image'}</span>
             </label>
-          )}
-
-          {qrAnalysis && !uploadingQr && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="grid grid-cols-2 gap-1.5"
-              aria-label="Payment QR analysis checks"
-            >
-              {qrAnalysis.checks.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl px-2.5 py-1.5 border flex items-start gap-1.5"
-                  style={{
-                    backgroundColor: item.passed ? 'var(--brand-soft)' : 'var(--danger-soft)',
-                    borderColor: item.passed
-                      ? 'color-mix(in srgb, var(--brand) 28%, transparent)'
-                      : 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                  }}
-                >
-                  {item.passed ? (
-                    <CheckCircle2
-                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                      style={{ color: 'var(--brand)' }}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <XCircle
-                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                      style={{ color: 'var(--danger)' }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="min-w-0 leading-tight">
-                    <div
-                      className="text-[11px] font-bold truncate"
-                      style={{ color: item.passed ? 'var(--brand)' : 'var(--danger)' }}
-                    >
-                      {item.label}
-                    </div>
-                    <div
-                      className="text-[10px] truncate mt-0.5"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {item.detail}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
           )}
         </div>
 

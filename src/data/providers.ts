@@ -37,6 +37,17 @@ export const RIDE_PROVIDERS: RideProviderMeta[] = [
     webUrl: 'https://bolt.eu/',
   },
   {
+    id: 'indrive',
+    name: 'inDrive',
+    shortName: 'inDrive',
+    fourSeatLabel: 'Ride',
+    sixSeatLabel: '6-Seater',
+    accent: '#84CC16',
+    badgeBg: 'rgba(132, 204, 22, 0.16)',
+    badgeFg: '#4d7c0f',
+    webUrl: 'https://indrive.com/en/my/',
+  },
+  {
     id: 'airasia',
     name: 'AirAsia Move',
     shortName: 'AirAsia',
@@ -60,13 +71,15 @@ export const RIDE_PROVIDERS: RideProviderMeta[] = [
   },
 ];
 
-export const RIDE_PROVIDER_LIST_LABEL = 'Grab, Bolt, AirAsia Move & Maxim';
+export const RIDE_PROVIDER_LIST_LABEL = 'Grab, Bolt, inDrive, AirAsia Move & Maxim';
 
 export function normalizeRideProvider(raw?: string | null): RideProvider {
-  const val = (raw ?? '').toLowerCase();
+  const val = (raw ?? '').trim().toLowerCase();
+  if (val === 'in drive' || val === 'in_drive') return 'indrive';
   if (
     val === 'grab' ||
     val === 'bolt' ||
+    val === 'indrive' ||
     val === 'airasia' ||
     val === 'maxim'
   ) {

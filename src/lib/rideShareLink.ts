@@ -7,7 +7,7 @@ export interface ParsedSharedRide {
 }
 
 const KNOWN_TRACKING_HOST_RX =
-  /https?:\/\/(?:[\w-]+\.)*(?:s\.grab\.com|grab\.com\/(?:ride|share|my)|bolt\.eu|m\.bolt\.eu|airasia\.com|move\.airasia\.com|taximaxim\.com|maxim\.my)[^\s<>"')\]}]*/i;
+  /https?:\/\/(?:[\w-]+\.)*(?:s\.grab\.com|grab\.com\/(?:ride|share|my)|bolt\.eu|m\.bolt\.eu|indrive\.com|airasia\.com|move\.airasia\.com|taximaxim\.com|maxim\.my)[^\s<>"')\]}]*/i;
 
 const GENERIC_URL_RX = /https?:\/\/[^\s<>"')\]}]+/i;
 
@@ -15,6 +15,7 @@ function detectProviderFromUrlOrText(url: string, fullText: string): RideProvide
   const combined = `${url} ${fullText}`.toLowerCase();
   if (/grab\.com|\bgrab\b/.test(combined)) return 'grab';
   if (/bolt\.eu|\bbolt\b/.test(combined)) return 'bolt';
+  if (/indrive\.com|\bindrive\b|in\s*drive/.test(combined)) return 'indrive';
   if (/airasia/.test(combined)) return 'airasia';
   if (/maxim/.test(combined)) return 'maxim';
   return undefined;

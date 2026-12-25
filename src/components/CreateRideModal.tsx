@@ -153,7 +153,7 @@ export function CreateRideModal({
         setFareScreenshotUrl('');
         setError(
           analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, AirAsia Move, or Maxim fare screenshot.'
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.'
         );
       }
     } catch (err) {
@@ -316,10 +316,10 @@ export function CreateRideModal({
           </div>
         )}
 
-        {/* E-Hailing App Provider (4 roomy pills) */}
+        {/* E-Hailing App Provider (balanced wrap pills for all 5 Malaysian apps) */}
         <div>
           <span className="block text-xs font-bold mb-2">Ride App</span>
-          <div className="grid grid-cols-4 gap-2">
+          <div className="flex flex-wrap gap-2">
             {RIDE_PROVIDERS.map((p) => {
               const active = rideProvider === p.id;
               return (
@@ -340,7 +340,7 @@ export function CreateRideModal({
                       );
                     }
                   }}
-                  className="h-10 px-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer fs-focus-ring flex items-center justify-center gap-1.5"
+                  className="flex-1 min-w-[30%] h-10 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer fs-focus-ring flex items-center justify-center gap-1.5"
                   style={
                     active
                       ? {
@@ -644,29 +644,6 @@ export function CreateRideModal({
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </div>
-
-                  {/* Balanced 2x2 Full-Width Check Grid */}
-                  {fareAnalysis && (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {fareAnalysis.checks.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] font-bold min-w-0"
-                          style={{
-                            backgroundColor: c.passed
-                              ? 'var(--brand-soft)'
-                              : 'var(--danger-soft)',
-                            color: c.passed ? 'var(--brand)' : 'var(--danger)',
-                          }}
-                        >
-                          <span className="shrink-0" aria-hidden="true">
-                            {c.passed ? '✓' : '✕'}
-                          </span>
-                          <span className="truncate">{c.detail}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
 
                   {/* Full-width Replace / Retry Upload Bar */}
                   <label
