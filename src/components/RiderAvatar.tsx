@@ -2,8 +2,6 @@ import { getInitials } from '../lib/utils';
 
 interface RiderAvatarProps {
   fullName: string;
-  /** Retained for backwards compatibility; live verification photos are never shown as public profile pictures. */
-  avatarUrl?: string | null;
   size?: 'sm' | 'md' | 'lg' | 'passport';
   isHost?: boolean;
   variant?: 'default' | 'inverse';

@@ -1,10 +1,10 @@
 import {
-  ArrowRight,
   Car,
   CheckCircle2,
   ChevronRight,
   Clock,
   Compass,
+  MapPin,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -13,6 +13,7 @@ import {
   calculateFareBreakdown,
   formatRm,
   getRouteEndpoints,
+  parseMeetingPoint,
   timeAgo,
 } from '../lib/utils';
 import { RiderAvatar } from './RiderAvatar';
@@ -125,44 +126,47 @@ export function MyRidesView({
           <div className="flex flex-col gap-3">
             {active.map((lobby) => {
               const route = getRouteEndpoints(lobby.stopId, lobby.direction, lobby.meetingPoint);
+              const parsedMeeting = parseMeetingPoint(lobby.meetingPoint);
               const breakdown = calculateFareBreakdown(lobby);
               const provider = getRideProvider(lobby.rideProvider);
               const statusMeta = STATUS_META[lobby.status] ?? STATUS_META.open;
+              const seatsFilled = lobby.participants.length;
+              const seatsLeft = Math.max(0, lobby.maxSeats - seatsFilled);
 
               return (
                 <button
                   key={lobby.id}
                   type="button"
                   onClick={() => onOpenLobby(lobby)}
-                  className="fs-card w-full text-left rounded-[1.5rem] p-4 flex flex-col gap-3 cursor-pointer transition-transform active:scale-[0.985] fs-focus-ring"
+                  className="fs-card fs-ride-card w-full text-left rounded-[1.5rem] p-3.5 sm:p-4 flex flex-col gap-3 cursor-pointer transition-all active:scale-[0.985] fs-focus-ring"
                   style={{
-                    borderColor: 'color-mix(in srgb, var(--brand) 38%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--brand) 42%, var(--border-subtle))',
                   }}
                 >
-                  {/* Top Pill Row */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                  {/* Top Pill Row — crisp single line */}
+                  <div className="flex items-center justify-between gap-2 flex-nowrap">
+                    <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                       <span
-                        className="text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5"
+                        className="fs-rc-badge font-extrabold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5 shrink-0 leading-snug"
                         style={{ backgroundColor: statusMeta.bg, color: statusMeta.fg }}
                       >
                         {statusMeta.pulse && (
                           <span
-                            className="w-1.5 h-1.5 rounded-full animate-pulse"
+                            className="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
                             style={{ backgroundColor: statusMeta.fg }}
                           />
                         )}
-                        {statusMeta.label}
+                        <span>{statusMeta.label}</span>
                       </span>
                       <span
-                        className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                        className="fs-rc-badge font-extrabold px-2 py-0.5 rounded-full shrink-0 leading-snug"
                         style={{ backgroundColor: provider.badgeBg, color: provider.badgeFg }}
                       >
                         {provider.name}
                       </span>
-                      {lobby.grabPlate && (
+                      {lobby.grabPlate ? (
                         <span
-                          className="text-[10.5px] font-extrabold font-mono-num px-2 py-0.5 rounded-full"
+                          className="fs-rc-badge font-extrabold font-mono-num px-2 py-0.5 rounded-full shrink-0 leading-snug"
                           style={{
                             backgroundColor: 'var(--bg-elevated)',
                             color: 'var(--text-primary)',
@@ -170,79 +174,143 @@ export function MyRidesView({
                         >
                           {lobby.grabPlate}
                         </span>
+                      ) : (
+                        <span
+                          className="fs-rc-badge inline-flex items-center gap-1 font-semibold shrink-0 leading-snug"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{lobby.departureLabel}</span>
+                        </span>
                       )}
                     </div>
                     <span
-                      className="text-[11px] font-mono-num font-bold shrink-0"
+                      className="fs-rc-badge font-mono-num font-bold shrink-0"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       #{lobby.shortCode}
                     </span>
                   </div>
 
-                  {/* Route + Fare Split */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-extrabold flex items-center gap-1.5">
-                        <span className="truncate">{route.pickup}</span>
-                        <ArrowRight
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{ color: 'var(--brand)' }}
-                          aria-hidden="true"
+                  {/* Vertical Route Rail + Per-Person Fare */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-stretch gap-2 min-w-0 flex-1">
+                      <div className="flex flex-col items-center py-1 shrink-0" aria-hidden="true">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--brand)' }}
                         />
-                        <span className="truncate">{route.dropoff}</span>
+                        <span
+                          className="w-px flex-1 my-0.5 min-h-[12px]"
+                          style={{ backgroundColor: 'var(--border-strong)' }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-[3px] shrink-0"
+                          style={{ backgroundColor: 'var(--text-primary)' }}
+                        />
                       </div>
-                      <div
-                        className="text-[11px] mt-1 flex items-center gap-1.5"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        <Clock className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                        <span>{lobby.departureLabel}</span>
-                        <span>·</span>
-                        <span>
-                          {lobby.participants.length}/{lobby.maxSeats} riders
-                        </span>
+
+                      <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
+                        <div
+                          className="fs-rc-stop font-extrabold tracking-tight truncate leading-tight"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {route.pickup}
+                        </div>
+                        <div
+                          className="fs-rc-stop font-bold tracking-tight truncate leading-tight"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {route.dropoff}
+                        </div>
                       </div>
                     </div>
 
                     <div className="text-right shrink-0">
                       <div
-                        className="text-base font-black font-mono-num leading-none"
-                        style={{ color: 'var(--brand)' }}
+                        className="fs-rc-price font-extrabold font-mono-num leading-none tracking-tight"
+                        style={{ color: 'var(--text-primary)' }}
                       >
                         {formatRm(breakdown.perPersonCurrent)}
                       </div>
                       <div
-                        className="text-[10px] font-semibold mt-1"
-                        style={{ color: 'var(--text-muted)' }}
+                        className="fs-rc-sub font-bold mt-1 leading-none"
+                        style={{ color: 'var(--brand)' }}
                       >
-                        / pax now
+                        {seatsLeft > 0
+                          ? `now · ${formatRm(breakdown.perPersonFull)} full`
+                          : '/pax split'}
                       </div>
                     </div>
                   </div>
 
-                  {/* Bottom Avatars + Open Cue */}
+                  {/* Meeting Point Line */}
                   <div
-                    className="pt-2.5 border-t flex items-center justify-between gap-2"
-                    style={{ borderColor: 'var(--border-subtle)' }}
+                    className="fs-rc-sub -mt-1 flex items-center gap-1.5 min-w-0"
+                    style={{ color: 'var(--text-muted)' }}
                   >
-                    <div className="flex items-center -space-x-1.5">
-                      {lobby.participants.slice(0, 4).map((p) => (
-                        <RiderAvatar
-                          key={p.id}
-                          fullName={p.fullName}
-                          isHost={p.isHost}
-                          size="sm"
-                          className="ring-2 ring-[var(--bg-surface)]"
-                        />
-                      ))}
+                    <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{parsedMeeting.display}</span>
+                  </div>
+
+                  {/* Seat Strip + Action Pill */}
+                  <div
+                    className="rounded-2xl px-2.5 sm:px-3 py-2 flex items-center justify-between gap-2"
+                    style={{
+                      backgroundColor:
+                        'color-mix(in srgb, var(--bg-elevated) 78%, var(--bg-surface))',
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {Array.from({ length: lobby.maxSeats }).map((_, index) => {
+                        const rider = lobby.participants[index];
+                        const avatarDim = lobby.maxSeats > 4 ? 'w-6 h-6' : 'w-7 h-7';
+                        return rider ? (
+                          <div
+                            key={rider.id}
+                            className={`${avatarDim} rounded-full border relative shrink-0`}
+                            style={{
+                              borderColor: rider.isHost ? 'var(--brand)' : 'var(--border-subtle)',
+                            }}
+                          >
+                            <RiderAvatar
+                              fullName={rider.fullName}
+                              isHost={rider.isHost}
+                              size="sm"
+                              className="!w-full !h-full !text-[10px]"
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            key={`open-${index}`}
+                            className={`${avatarDim} rounded-full flex items-center justify-center text-[10px] font-bold border border-dashed shrink-0`}
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-muted)',
+                            }}
+                            aria-hidden="true"
+                          >
+                            +
+                          </div>
+                        );
+                      })}
+                      <span
+                        className="fs-rc-sub font-mono-num font-bold ml-1 shrink-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {seatsFilled}/{lobby.maxSeats}
+                      </span>
                     </div>
+
                     <span
-                      className="text-xs font-extrabold inline-flex items-center gap-0.5"
-                      style={{ color: 'var(--brand)' }}
+                      className="fs-rc-cta rounded-full font-bold inline-flex items-center gap-0.5 shrink-0"
+                      style={{
+                        backgroundColor: 'var(--text-primary)',
+                        color: 'var(--bg-surface)',
+                      }}
                     >
-                      Open Lobby
-                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Open Lobby</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     </span>
                   </div>
                 </button>
@@ -330,7 +398,7 @@ export function MyRidesView({
                   key={lobby.id}
                   type="button"
                   onClick={() => onOpenLobby(lobby)}
-                  className="fs-card w-full text-left rounded-[1.4rem] p-4 flex flex-col gap-3 cursor-pointer transition-transform active:scale-[0.985] fs-focus-ring"
+                  className="fs-card fs-ride-card w-full text-left rounded-[1.4rem] p-3.5 sm:p-4 flex flex-col gap-3 cursor-pointer transition-transform active:scale-[0.985] fs-focus-ring"
                 >
                   {/* Top Row: Completed chip + Provider + Time */}
                   <div className="flex items-center justify-between gap-2">
@@ -357,16 +425,34 @@ export function MyRidesView({
                     </span>
                   </div>
 
-                  {/* Route Title */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[14px] font-extrabold flex items-center gap-1.5 min-w-0">
-                      <span className="truncate">{route.pickup}</span>
-                      <ArrowRight
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: 'var(--text-muted)' }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{route.dropoff}</span>
+                  {/* Vertical Route Rail */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-stretch gap-2 min-w-0 flex-1">
+                      <div className="flex flex-col items-center py-1 shrink-0" aria-hidden="true">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--brand)' }}
+                        />
+                        <span
+                          className="w-px flex-1 my-0.5 min-h-[10px]"
+                          style={{ backgroundColor: 'var(--border-strong)' }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-[3px] shrink-0"
+                          style={{ backgroundColor: 'var(--text-primary)' }}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
+                        <div className="fs-rc-stop font-extrabold truncate leading-tight">
+                          {route.pickup}
+                        </div>
+                        <div
+                          className="fs-rc-stop font-bold truncate leading-tight"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {route.dropoff}
+                        </div>
+                      </div>
                     </div>
                     <ChevronRight
                       className="w-4 h-4 shrink-0"

@@ -1,10 +1,47 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import {
+  LngLatBounds,
+  Map as MapLibreMap,
+  Marker,
+  setWorkerUrl,
+  type GeoJSONSource,
+  type MapMouseEvent,
+} from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { Loader2, LocateFixed, MapPin, Navigation, Search, X } from 'lucide-react';
 import { APU_CAMPUS } from '../data/stops';
 import { calcDistanceKm } from '../lib/utils';
 import type { CustomSpotLocation, Direction } from '../types';
+
+setWorkerUrl(workerUrl);
+
+const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+const ROUTE_SOURCE_ID = 'fairshare-route';
+const ROUTE_LAYER_ID = 'fairshare-route-line';
+
+function isDocumentDarkTheme(): boolean {
+  if (typeof document === 'undefined') return false;
+  const theme = document.documentElement.dataset.theme;
+  if (theme === 'dark') return true;
+  if (theme === 'light') return false;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+}
+
+function buildRouteGeoJson(pinLat: number, pinLng: number) {
+  return {
+    type: 'Feature' as const,
+    properties: {},
+    geometry: {
+      type: 'LineString' as const,
+      coordinates: [
+        [pinLng, pinLat],
+        [APU_CAMPUS.lng, APU_CAMPUS.lat],
+      ],
+    },
+  };
+}
 
 interface NominatimResult {
   place_id: number;
@@ -75,15 +112,19 @@ export function LocationMapPicker({
   const [geoError, setGeoError] = useState<string | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const userMarkerRef = useRef<L.Marker | null>(null);
-  const routeLineRef = useRef<L.Polyline | null>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const userMarkerRef = useRef<Marker | null>(null);
+  const pinCoordsRef = useRef<{ lat: number; lng: number }>({
+    lat: value?.lat ?? DEFAULT_PIN.lat,
+    lng: value?.lng ?? DEFAULT_PIN.lng,
+  });
   const abortRef = useRef<AbortController | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const pinLat = value?.lat ?? DEFAULT_PIN.lat;
   const pinLng = value?.lng ?? DEFAULT_PIN.lng;
+  pinCoordsRef.current = { lat: pinLat, lng: pinLng };
 
   // Keep text input synced when parent updates value externally (e.g. feed -> modal)
   useEffect(() => {
@@ -126,111 +167,133 @@ export function LocationMapPicker({
     }
   }, []);
 
-  // Initialize Leaflet map once
+  // Initialize OpenFreeMap (MapLibre GL JS) once
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
-    const map = L.map(container, {
-      center: [pinLat, pinLng],
+    const initialStyle = isDocumentDarkTheme()
+      ? OPENFREEMAP_DARK_STYLE
+      : OPENFREEMAP_LIGHT_STYLE;
+
+    const map = new MapLibreMap({
+      container,
+      style: initialStyle,
+      center: [pinLng, pinLat],
       zoom: 14,
-      zoomControl: false,
       attributionControl: false,
+      dragRotate: false,
+      pitchWithRotate: false,
     });
 
-    const cartoKey = (import.meta.env.VITE_CARTO_API_KEY as string | undefined)?.trim();
-    const tileUrl = cartoKey
-      ? `https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(
-          cartoKey
-        )}`
-      : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    const syncRouteLayer = () => {
+      const { lat, lng } = pinCoordsRef.current;
+      const geojson = buildRouteGeoJson(lat, lng);
+      const existingSource = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+      if (existingSource) {
+        existingSource.setData(geojson);
+        return;
+      }
+      map.addSource(ROUTE_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson,
+      });
+      map.addLayer({
+        id: ROUTE_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#10b981',
+          'line-width': 2.5,
+          'line-opacity': 0.8,
+          'line-dasharray': [2.2, 2.2],
+        },
+      });
+    };
 
-    L.tileLayer(tileUrl, {
-      subdomains: 'abcd',
-      maxZoom: 19,
-    }).addTo(map);
+    map.on('style.load', syncRouteLayer);
 
     // Subtle APU Campus anchor pin
-    const campusIcon = L.divIcon({
-      className: 'fs-map-campus-icon',
-      html: `<div class="fs-map-campus-badge">APU</div>`,
-      iconSize: [44, 24],
-      iconAnchor: [22, 12],
-    });
-    L.marker([APU_CAMPUS.lat, APU_CAMPUS.lng], {
-      icon: campusIcon,
-      interactive: false,
-    }).addTo(map);
+    const campusEl = document.createElement('div');
+    campusEl.className = 'fs-map-campus-badge';
+    campusEl.textContent = 'APU';
+    new Marker({ element: campusEl, anchor: 'center' })
+      .setLngLat([APU_CAMPUS.lng, APU_CAMPUS.lat])
+      .addTo(map);
 
     // Draggable emerald pin for the student's chosen custom spot
-    const userIcon = L.divIcon({
-      className: 'fs-map-user-icon',
-      html: `<div class="fs-map-pin"><span class="fs-map-pin-dot"></span></div>`,
-      iconSize: [30, 30],
-      iconAnchor: [15, 28],
-    });
+    const userEl = document.createElement('div');
+    userEl.className = 'fs-map-user-icon';
+    userEl.innerHTML = `<div class="fs-map-pin"><span class="fs-map-pin-dot"></span></div>`;
 
-    const userMarker = L.marker([pinLat, pinLng], {
-      icon: userIcon,
+    const userMarker = new Marker({
+      element: userEl,
+      anchor: 'bottom',
       draggable: true,
-    }).addTo(map);
-
-    const routeLine = L.polyline(
-      [
-        [pinLat, pinLng],
-        [APU_CAMPUS.lat, APU_CAMPUS.lng],
-      ],
-      {
-        color: '#059669',
-        weight: 2.5,
-        opacity: 0.7,
-        dashArray: '6 6',
-      }
-    ).addTo(map);
+    })
+      .setLngLat([pinLng, pinLat])
+      .addTo(map);
 
     const handlePinMoved = (lat: number, lng: number) => {
       setGeoError(null);
       setDropdownOpen(false);
-      userMarker.setLatLng([lat, lng]);
-      routeLine.setLatLngs([
-        [lat, lng],
-        [APU_CAMPUS.lat, APU_CAMPUS.lng],
-      ]);
+      pinCoordsRef.current = { lat, lng };
+      userMarker.setLngLat([lng, lat]);
+      const source = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+      source?.setData(buildRouteGeoJson(lat, lng));
       void reverseGeocode(lat, lng);
     };
 
-    map.on('click', (e: L.LeafletMouseEvent) => {
-      handlePinMoved(e.latlng.lat, e.latlng.lng);
+    map.on('click', (e: MapMouseEvent) => {
+      handlePinMoved(e.lngLat.lat, e.lngLat.lng);
     });
 
     userMarker.on('dragend', () => {
-      const pos = userMarker.getLatLng();
+      const pos = userMarker.getLngLat();
       handlePinMoved(pos.lat, pos.lng);
     });
 
     // Fit both APU and initial pin cleanly
-    const bounds = L.latLngBounds([
-      [pinLat, pinLng],
-      [APU_CAMPUS.lat, APU_CAMPUS.lng],
-    ]);
-    map.fitBounds(bounds.pad(0.45), { maxZoom: 15, animate: false });
+    const bounds = new LngLatBounds();
+    bounds.extend([pinLng, pinLat]);
+    bounds.extend([APU_CAMPUS.lng, APU_CAMPUS.lat]);
+    map.fitBounds(bounds, { padding: 44, maxZoom: 15, duration: 0 });
 
     mapRef.current = map;
     userMarkerRef.current = userMarker;
-    routeLineRef.current = routeLine;
 
-    // Ensure tiles size properly inside modal dialogs or dynamic containers
+    // Keep map style synced if user toggles Light/Dark theme while open
+    let currentStyle = initialStyle;
+    const themeObserver = new MutationObserver(() => {
+      const nextStyle = isDocumentDarkTheme()
+        ? OPENFREEMAP_DARK_STYLE
+        : OPENFREEMAP_LIGHT_STYLE;
+      if (nextStyle !== currentStyle) {
+        currentStyle = nextStyle;
+        map.setStyle(nextStyle);
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+
+    // Ensure canvas resizes properly inside modal dialogs or dynamic containers
     const ro = new ResizeObserver(() => {
-      map.invalidateSize();
+      map.resize();
     });
     ro.observe(container);
 
     return () => {
+      themeObserver.disconnect();
       ro.disconnect();
       map.remove();
       mapRef.current = null;
       userMarkerRef.current = null;
-      routeLineRef.current = null;
     };
     // Init once; coordinate updates handled below
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -240,23 +303,19 @@ export function LocationMapPicker({
   useEffect(() => {
     const map = mapRef.current;
     const marker = userMarkerRef.current;
-    const line = routeLineRef.current;
-    if (!map || !marker || !line) return;
+    if (!map || !marker) return;
 
-    const current = marker.getLatLng();
+    const current = marker.getLngLat();
     const moved =
       Math.abs(current.lat - pinLat) > 0.00005 || Math.abs(current.lng - pinLng) > 0.00005;
     if (moved) {
-      marker.setLatLng([pinLat, pinLng]);
-      line.setLatLngs([
-        [pinLat, pinLng],
-        [APU_CAMPUS.lat, APU_CAMPUS.lng],
-      ]);
-      const bounds = L.latLngBounds([
-        [pinLat, pinLng],
-        [APU_CAMPUS.lat, APU_CAMPUS.lng],
-      ]);
-      map.fitBounds(bounds.pad(0.42), { maxZoom: 15, animate: true, duration: 0.45 });
+      marker.setLngLat([pinLng, pinLat]);
+      const source = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+      source?.setData(buildRouteGeoJson(pinLat, pinLng));
+      const bounds = new LngLatBounds();
+      bounds.extend([pinLng, pinLat]);
+      bounds.extend([APU_CAMPUS.lng, APU_CAMPUS.lat]);
+      map.fitBounds(bounds, { padding: 44, maxZoom: 15, duration: 450 });
     }
   }, [pinLat, pinLng]);
 
@@ -466,7 +525,7 @@ export function LocationMapPicker({
         )}
       </div>
 
-      {/* Interactive Leaflet Map */}
+      {/* Interactive OpenFreeMap Vector Map */}
       <div
         className={`relative w-full rounded-2xl overflow-hidden border ${
           compact ? 'h-[175px]' : 'h-[205px]'

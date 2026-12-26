@@ -199,13 +199,13 @@ export function isPaymentQrImage(value: string | null | undefined): boolean {
   return trimmed.startsWith('data:image/') || /^https?:\/\//i.test(trimmed);
 }
 
-export const LIVE_SELFIE_VERIFIED_TOKEN = 'live-verified';
-
-export function isProfilePhotoImage(value: string | null | undefined): boolean {
+export function isPhotoVerified(value: boolean | string | null | undefined): boolean {
+  if (typeof value === 'boolean') return value;
   if (!value) return false;
-  const trimmed = value.trim();
+  const trimmed = value.trim().toLowerCase();
   return (
-    trimmed === LIVE_SELFIE_VERIFIED_TOKEN ||
+    trimmed === 'true' ||
+    trimmed === 'live-verified' ||
     trimmed.startsWith('data:image/') ||
     /^https?:\/\//i.test(trimmed)
   );
@@ -252,11 +252,11 @@ export function buildWhatsAppLink(raw: string, message?: string): string {
 }
 
 export function getOnboardingStatus(profile: {
-  avatarUrl?: string | null;
+  photoVerified?: boolean | null;
   paymentHandle?: string | null;
   phoneNumber?: string | null;
 }) {
-  const hasFacePhoto = isProfilePhotoImage(profile.avatarUrl);
+  const hasFacePhoto = isPhotoVerified(profile.photoVerified);
   const hasPaymentQr = isPaymentQrImage(profile.paymentHandle);
   const hasPhone = isValidMalaysiaPhone(profile.phoneNumber);
   // One-time live selfie verification is required alongside payment QR and private phone.
@@ -338,7 +338,7 @@ export function getRiderReliability(rider: {
 export function needsOnboarding(
   profile:
     | {
-        avatarUrl?: string | null;
+        photoVerified?: boolean | null;
         paymentHandle?: string | null;
         phoneNumber?: string | null;
       }

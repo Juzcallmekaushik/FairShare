@@ -1,0 +1,1499 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { MongoClient, type Collection, type Db } from 'mongodb';
+
+type Direction = 'to_apu' | 'from_apu';
+type RideProvider = 'grab' | 'bolt' | 'indrive' | 'airasia' | 'maxim';
+type VehicleType = 'grab_4' | 'grab_6';
+type Gender = 'female' | 'male' | 'other' | 'prefer_not';
+type GenderPreference = 'any' | 'ladies_only';
+type LobbyStatus = 'open' | 'ready' | 'booked' | 'on_the_way' | 'completed' | 'cancelled';
+type StopPulseStatus = 'packed' | 'delayed' | 'no_bus';
+
+interface MongoStopReport {
+  _id: string;
+  id: string;
+  stopId: string;
+  direction: Direction;
+  userId: string;
+  status: StopPulseStatus;
+  createdAt: string;
+  expiresAt: Date;
+}
+
+interface MongoFareQuote {
+  _id: string;
+  id: string;
+  stopId: string;
+  direction: Direction;
+  rideProvider: RideProvider;
+  vehicleType: VehicleType;
+  fareRm: number;
+  userId: string;
+  reporterName: string;
+  createdAt: string;
+  expiresAt: Date;
+}
+
+interface MongoParticipant {
+  id: string;
+  lobbyId: string;
+  userId: string;
+  fullName: string;
+  tpNumber: string;
+  gender: Gender;
+  photoVerified: boolean;
+  phoneNumber: string;
+  paymentHandle: string;
+  isHost: boolean;
+  isReady: boolean;
+  hasPaid: boolean;
+  paymentReceiptUrl?: string;
+  ridesCompleted?: number;
+  lateCancels?: number;
+  unpaidFlags?: number;
+  unpaidFlagged?: boolean;
+  hasSelfieBadge?: boolean;
+  joinedAt: string;
+}
+
+interface MongoRideLobby {
+  _id: string;
+  id: string;
+  shortCode: string;
+  hostId: string;
+  stopId: string;
+  direction: Direction;
+  rideProvider: RideProvider;
+  vehicleType: VehicleType;
+  maxSeats: 4 | 6;
+  genderPreference: GenderPreference;
+  departureLabel: string;
+  meetingPoint: string;
+  status: LobbyStatus;
+  estimatedFareRm: number;
+  actualFareRm: number | null;
+  tollRm: number;
+  fareScreenshotUrl: string;
+  grabPlate: string;
+  grabCarModel: string;
+  grabEtaMins: number | null;
+  createdAt: string;
+  lastActivityAt: string;
+  participants: MongoParticipant[];
+}
+
+interface VerifiedSupabaseProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  tpNumber: string;
+  gender: Gender;
+  photoVerified: boolean;
+  paymentHandle: string;
+  ridesCompleted: number;
+  totalSavedRm: number;
+  lateCancels: number;
+  unpaidFlags: number;
+  joinCooldownUntil: string | null;
+}
+
+interface RidesRequestBody {
+  action?: string;
+  lobbyId?: string;
+  targetUserId?: string;
+  field?: 'isReady' | 'hasPaid';
+  value?: boolean;
+  receiptUrl?: string;
+  amountRm?: number;
+  reason?: string;
+  stopId?: string;
+  direction?: Direction;
+  pulseStatus?: StopPulseStatus;
+  quote?: {
+    stopId: string;
+    direction: Direction;
+    rideProvider: RideProvider;
+    vehicleType: VehicleType;
+    fareRm: number;
+  };
+  input?: {
+    id?: string;
+    stopId: string;
+    direction: Direction;
+    rideProvider: RideProvider;
+    vehicleType: VehicleType;
+    genderPreference: GenderPreference;
+    departureLabel: string;
+    meetingPoint: string;
+    estimatedFareRm: number;
+    fareScreenshotUrl: string;
+  };
+  updates?: {
+    status?: LobbyStatus;
+    rideProvider?: RideProvider;
+    actualFareRm?: number | null;
+    tollRm?: number;
+    fareScreenshotUrl?: string;
+    grabPlate?: string;
+    grabCarModel?: string;
+    grabEtaMins?: number | null;
+  };
+  payload?: {
+    fareScreenshotUrl?: string;
+    actualFareRm?: number;
+    rideProvider?: RideProvider;
+    grabPlate?: string;
+    grabCarModel?: string;
+    grabEtaMins?: number;
+  };
+}
+
+const VALID_PROVIDERS = new Set<RideProvider>(['grab', 'bolt', 'indrive', 'airasia', 'maxim']);
+const VALID_STATUSES = new Set<LobbyStatus>([
+  'open',
+  'ready',
+  'booked',
+  'on_the_way',
+  'completed',
+  'cancelled',
+]);
+const PROVIDER_NAMES: Record<RideProvider, string> = {
+  grab: 'Grab',
+  bolt: 'Bolt',
+  indrive: 'inDrive',
+  airasia: 'AirAsia Move',
+  maxim: 'Maxim',
+};
+
+const globalMongo = globalThis as typeof globalThis & {
+  __fairshareMongoPromise?: Promise<MongoClient>;
+  __fairshareMongoIndexed?: boolean;
+};
+
+function sendJson(res: ServerResponse, status: number, payload: unknown) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(req: IncomingMessage & { body?: unknown }): Promise<RidesRequestBody> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body as RidesRequestBody;
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return raw ? (JSON.parse(raw) as RidesRequestBody) : {};
+}
+
+function getMongoConfig(): { uri: string; dbName: string } | null {
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri) return null;
+  const dbName = process.env.MONGODB_DB?.trim() || 'fairshare';
+  return { uri, dbName };
+}
+
+async function getMongoCollections(): Promise<{
+  rides: Collection<MongoRideLobby>;
+  stopReports: Collection<MongoStopReport>;
+  fareQuotes: Collection<MongoFareQuote>;
+}> {
+  const cfg = getMongoConfig();
+  if (!cfg) {
+    throw new Error('MONGODB_NOT_CONFIGURED');
+  }
+  if (!globalMongo.__fairshareMongoPromise) {
+    const connectWithSrvFallback = async (): Promise<MongoClient> => {
+      const client = new MongoClient(cfg.uri, {
+        maxPoolSize: 10,
+        serverSelectionTimeoutMS: 6000,
+      });
+      try {
+        return await client.connect();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        // Some local ISP/Windows DNS stubs reject SRV lookups; retry once with public resolvers
+        if (msg.includes('querySrv') || msg.includes('ECONNREFUSED')) {
+          try {
+            dns.setServers(['1.1.1.1', '8.8.8.8']);
+          } catch {
+            // ignore if runtime disallows setServers
+          }
+          const retryClient = new MongoClient(cfg.uri, {
+            maxPoolSize: 10,
+            serverSelectionTimeoutMS: 6000,
+          });
+          return await retryClient.connect();
+        }
+        throw err;
+      }
+    };
+
+    globalMongo.__fairshareMongoPromise = connectWithSrvFallback().catch((err) => {
+      globalMongo.__fairshareMongoPromise = undefined;
+      throw err;
+    });
+  }
+  const client = await globalMongo.__fairshareMongoPromise;
+  const db: Db = client.db(cfg.dbName);
+  const rides = db.collection<MongoRideLobby>('ride_lobbies');
+  const stopReports = db.collection<MongoStopReport>('stop_reports');
+  const fareQuotes = db.collection<MongoFareQuote>('fare_quotes');
+
+  if (!globalMongo.__fairshareMongoIndexed) {
+    globalMongo.__fairshareMongoIndexed = true;
+    void Promise.all([
+      rides.createIndex({ status: 1, createdAt: -1 }),
+      rides.createIndex({ shortCode: 1 }),
+      rides.createIndex({ 'participants.userId': 1 }),
+      stopReports.createIndex({ createdAt: -1 }),
+      stopReports.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      fareQuotes.createIndex({ createdAt: -1 }),
+      fareQuotes.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    ]).catch(() => {
+      globalMongo.__fairshareMongoIndexed = false;
+    });
+  }
+
+  return { rides, stopReports, fareQuotes };
+}
+
+async function getRidesCollection(): Promise<Collection<MongoRideLobby>> {
+  const { rides } = await getMongoCollections();
+  return rides;
+}
+
+function getSupabaseEnv() {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL)?.trim();
+  const anonKey = (
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY
+  )?.trim();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  return { url, anonKey, serviceKey };
+}
+
+function normalizeProvider(raw?: string): RideProvider {
+  const key = (raw || 'grab').toLowerCase() as RideProvider;
+  return VALID_PROVIDERS.has(key) ? key : 'grab';
+}
+
+function isPhotoVerifiedValue(val?: boolean | string | null): boolean {
+  if (typeof val === 'boolean') return val;
+  const trimmed = (val || '').trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed === 'true' ||
+    trimmed === 'live-verified' ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://')
+  );
+}
+
+function generateShortCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += chars[crypto.randomInt(0, chars.length)];
+  }
+  return out;
+}
+
+async function generateUniqueShortCode(rides: Collection<MongoRideLobby>): Promise<string> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = generateShortCode();
+    const exists = await rides.findOne({ shortCode: candidate }, { projection: { _id: 1 } });
+    if (!exists) return candidate;
+  }
+  return generateShortCode();
+}
+
+async function verifySupabaseProfile(authHeader?: string): Promise<{
+  token: string;
+  profile: VerifiedSupabaseProfile;
+} | null> {
+  const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  if (!token || !url || !anonKey) return null;
+
+  try {
+    const userRes = await fetch(`${url}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: anonKey,
+      },
+    });
+    if (!userRes.ok) return null;
+    const authUser = (await userRes.json()) as {
+      id?: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+    };
+    if (!authUser.id) return null;
+
+    const restKey = serviceKey || anonKey;
+    const restAuth = serviceKey ? `Bearer ${serviceKey}` : `Bearer ${token}`;
+    const profRes = await fetch(
+      `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(authUser.id)}&select=*`,
+      {
+        headers: {
+          Authorization: restAuth,
+          apikey: restKey,
+          Accept: 'application/json',
+        },
+      }
+    );
+
+    const rows = profRes.ok ? ((await profRes.json()) as Record<string, unknown>[]) : [];
+    const row = rows[0];
+    const meta = authUser.user_metadata ?? {};
+    const email = String(row?.email ?? authUser.email ?? '');
+    const tpFromEmail = email.split('@')[0]?.toUpperCase() || 'TP000000';
+
+    return {
+      token,
+      profile: {
+        id: authUser.id,
+        email,
+        fullName: String(row?.full_name ?? meta.full_name ?? 'APU Student'),
+        tpNumber: String(row?.tp_number ?? meta.tp_number ?? tpFromEmail),
+        gender: (String(row?.gender ?? meta.gender ?? 'prefer_not') as Gender) || 'prefer_not',
+        photoVerified: isPhotoVerifiedValue(
+          (row?.photo_verified as boolean | string | undefined) ??
+            (row?.avatar_url as string | undefined)
+        ),
+        paymentHandle: String(row?.payment_handle ?? ''),
+        ridesCompleted: Number(row?.rides_completed ?? 0),
+        totalSavedRm: Number(row?.total_saved_rm ?? 0),
+        lateCancels: Number(row?.late_cancels ?? 0),
+        unpaidFlags: Number(row?.unpaid_flags ?? 0),
+        joinCooldownUntil: row?.join_cooldown_until ? String(row.join_cooldown_until) : null,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchSupabaseProfilesByIds(
+  userIds: string[],
+  userToken: string
+): Promise<Map<string, Record<string, unknown>>> {
+  const result = new Map<string, Record<string, unknown>>();
+  const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return result;
+
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  if (!url || !anonKey) return result;
+
+  try {
+    const inList = uniqueIds.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+    const res = await fetch(
+      `${url}/rest/v1/profiles?id=in.(${encodeURIComponent(inList)})&select=*`,
+      {
+        headers: {
+          Authorization: serviceKey ? `Bearer ${serviceKey}` : `Bearer ${userToken}`,
+          apikey: serviceKey || anonKey,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!res.ok) return result;
+    const rows = (await res.json()) as Record<string, unknown>[];
+    for (const r of rows) {
+      if (typeof r.id === 'string') {
+        result.set(r.id, r);
+      }
+    }
+  } catch {
+    // Best-effort profile hydration
+  }
+  return result;
+}
+
+async function patchSupabaseProfileServer(
+  userId: string,
+  patch: Record<string, unknown>
+): Promise<boolean> {
+  const { url, serviceKey } = getSupabaseEnv();
+  if (!url || !serviceKey) return false;
+  try {
+    const res = await fetch(
+      `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify(patch),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function insertSupabaseSystemMessage(
+  lobbyId: string,
+  body: string,
+  actorId: string | null,
+  userToken: string
+): Promise<void> {
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  if (!url || !anonKey || !body.trim()) return;
+  try {
+    await fetch(`${url}/rest/v1/ride_messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: serviceKey ? `Bearer ${serviceKey}` : `Bearer ${userToken}`,
+        apikey: serviceKey || anonKey,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        lobby_id: lobbyId,
+        user_id: actorId,
+        sender_name: 'FairShare',
+        body,
+        is_system: true,
+      }),
+    });
+  } catch {
+    // Non-fatal if chat insert fails
+  }
+}
+
+async function purgeSupabaseLobbyMessages(lobbyId: string, userToken: string): Promise<void> {
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  if (!url || !anonKey) return;
+  try {
+    await fetch(
+      `${url}/rest/v1/ride_messages?lobby_id=eq.${encodeURIComponent(lobbyId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: serviceKey ? `Bearer ${serviceKey}` : `Bearer ${userToken}`,
+          apikey: serviceKey || anonKey,
+          Prefer: 'return=minimal',
+        },
+      }
+    );
+  } catch {
+    // Non-fatal; client also issues best-effort delete
+  }
+}
+
+function stripHeavyLobbyFields(lobby: MongoRideLobby) {
+  return {
+    id: lobby.id,
+    shortCode: lobby.shortCode,
+    hostId: lobby.hostId,
+    stopId: lobby.stopId,
+    direction: lobby.direction,
+    rideProvider: normalizeProvider(lobby.rideProvider),
+    vehicleType: lobby.vehicleType,
+    maxSeats: lobby.maxSeats,
+    genderPreference: lobby.genderPreference,
+    departureLabel: lobby.departureLabel,
+    meetingPoint: lobby.meetingPoint,
+    status: lobby.status,
+    estimatedFareRm: Number(lobby.estimatedFareRm),
+    actualFareRm: lobby.actualFareRm !== null ? Number(lobby.actualFareRm) : null,
+    tollRm: Number(lobby.tollRm || 0),
+    fareScreenshotUrl: '',
+    grabPlate: lobby.grabPlate || '',
+    grabCarModel: lobby.grabCarModel || '',
+    grabEtaMins: lobby.grabEtaMins ?? null,
+    createdAt: lobby.createdAt,
+    lastActivityAt: lobby.lastActivityAt || lobby.createdAt,
+    participants: (lobby.participants ?? []).map((p) => ({
+      id: p.id,
+      lobbyId: lobby.id,
+      userId: p.userId,
+      fullName: p.fullName,
+      tpNumber: p.tpNumber,
+      gender: p.gender,
+      photoVerified: Boolean(p.photoVerified || p.hasSelfieBadge),
+      phoneNumber: '',
+      paymentHandle: '',
+      isHost: Boolean(p.isHost),
+      isReady: Boolean(p.isReady),
+      hasPaid: Boolean(p.hasPaid),
+      paymentReceiptUrl: '',
+      ridesCompleted: Number(p.ridesCompleted ?? 0),
+      lateCancels: Number(p.lateCancels ?? 0),
+      unpaidFlags: Number(p.unpaidFlags ?? 0),
+      unpaidFlagged: Boolean(p.unpaidFlagged),
+      hasSelfieBadge: Boolean(p.hasSelfieBadge),
+      joinedAt: p.joinedAt,
+    })),
+  };
+}
+
+function computeSavingsPerRider(lobby: MongoRideLobby): number {
+  const baseFare = Number(lobby.actualFareRm ?? lobby.estimatedFareRm);
+  const total = Math.max(0, baseFare + Number(lobby.tollRm || 0));
+  const riderCount = Math.max(1, lobby.participants.length);
+  const split = total / riderCount;
+  return Number(Math.max(0, total - split).toFixed(2));
+}
+
+function getInitialsServer(name: string): string {
+  const parts = (name || 'AP').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AP';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export default async function handler(
+  req: IncomingMessage & { body?: unknown },
+  res: ServerResponse
+) {
+  if (!getMongoConfig()) {
+    return sendJson(res, 503, { error: 'MONGODB_NOT_CONFIGURED' });
+  }
+
+  const parsedUrl = new URL(req.url || '/api/rides', 'http://localhost');
+
+  // Anonymized public GET endpoints for the landing page (no PII exposed)
+  if (req.method === 'GET') {
+    const publicAction = parsedUrl.searchParams.get('action');
+    if (publicAction === 'public-open') {
+      try {
+        const col = await getRidesCollection();
+        const docs = await col
+          .find({ status: { $in: ['open', 'ready'] } })
+          .sort({ createdAt: -1 })
+          .limit(30)
+          .toArray();
+        const lobbies = docs
+          .filter((l) => (l.participants?.length ?? 0) < l.maxSeats)
+          .slice(0, 20)
+          .map((l) => ({
+            shortCode: l.shortCode,
+            stopId: l.stopId,
+            direction: l.direction,
+            maxSeats: l.maxSeats,
+            seatsFilled: l.participants?.length ?? 0,
+            departureLabel: l.departureLabel || 'Leaving soon',
+            meetingPoint: l.meetingPoint || '',
+            riderInitials: (l.participants ?? []).map((p) => getInitialsServer(p.fullName)),
+            createdAt: l.createdAt,
+          }));
+        return sendJson(res, 200, { lobbies });
+      } catch (err) {
+        return sendJson(res, 500, {
+          error: err instanceof Error ? err.message : 'Failed to load public lobbies.',
+        });
+      }
+    }
+
+    if (publicAction === 'fare-stats') {
+      try {
+        const col = await getRidesCollection();
+        const docs = await col
+          .find({ status: { $ne: 'cancelled' } })
+          .project({ stopId: 1, vehicleType: 1, actualFareRm: 1, estimatedFareRm: 1, tollRm: 1 })
+          .sort({ createdAt: -1 })
+          .limit(300)
+          .toArray();
+
+        const buckets = new Map<
+          string,
+          { stopId: string; vehicleType: VehicleType; sum: number; count: number }
+        >();
+        for (const d of docs) {
+          const base = Number(d.actualFareRm ?? d.estimatedFareRm ?? 0);
+          const total = base + Number(d.tollRm ?? 0);
+          if (!Number.isFinite(total) || total <= 0) continue;
+          const vt: VehicleType = d.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4';
+          const key = `${d.stopId}:${vt}`;
+          const cur = buckets.get(key) ?? { stopId: String(d.stopId), vehicleType: vt, sum: 0, count: 0 };
+          cur.sum += total;
+          cur.count += 1;
+          buckets.set(key, cur);
+        }
+
+        const stats = Array.from(buckets.values()).map((b) => ({
+          stopId: b.stopId,
+          vehicleType: b.vehicleType,
+          rideCount: b.count,
+          avgFareRm: Number((b.sum / b.count).toFixed(2)),
+        }));
+        return sendJson(res, 200, { stats });
+      } catch (err) {
+        return sendJson(res, 500, {
+          error: err instanceof Error ? err.message : 'Failed to load fare stats.',
+        });
+      }
+    }
+  }
+
+  const auth = await verifySupabaseProfile(req.headers.authorization);
+  if (!auth) {
+    return sendJson(res, 401, { error: 'Sign in with your APU account to access rides.' });
+  }
+  const { token, profile } = auth;
+
+  try {
+    const { rides: col, stopReports, fareQuotes } = await getMongoCollections();
+
+    if (req.method === 'GET') {
+      const action = parsedUrl.searchParams.get('action') || 'list';
+
+      if (action === 'stop-reports') {
+        const sinceIso = new Date(Date.now() - 10 * 60_000).toISOString();
+        const docs = await stopReports
+          .find({ createdAt: { $gte: sinceIso } })
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .toArray();
+        return sendJson(res, 200, {
+          reports: docs.map((r) => ({
+            id: r.id,
+            stopId: r.stopId,
+            direction: r.direction,
+            userId: r.userId,
+            status: r.status,
+            createdAt: r.createdAt,
+          })),
+        });
+      }
+
+      if (action === 'fare-quotes') {
+        const sinceIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        const docs = await fareQuotes
+          .find({ createdAt: { $gte: sinceIso } })
+          .sort({ createdAt: -1 })
+          .limit(150)
+          .toArray();
+        return sendJson(res, 200, {
+          quotes: docs.map((q) => ({
+            id: q.id,
+            stopId: q.stopId,
+            direction: q.direction,
+            rideProvider: normalizeProvider(q.rideProvider),
+            vehicleType: q.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
+            fareRm: Number(q.fareRm),
+            userId: q.userId,
+            reporterName: q.reporterName || 'APU Student',
+            createdAt: q.createdAt,
+          })),
+        });
+      }
+
+      if (action === 'media') {
+        const lobbyId = parsedUrl.searchParams.get('lobbyId')?.trim();
+        if (!lobbyId) {
+          return sendJson(res, 400, { error: 'Missing lobbyId' });
+        }
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) {
+          return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        }
+
+        const participantIds = lobby.participants.map((p) => p.userId);
+        const liveProfiles = await fetchSupabaseProfilesByIds(participantIds, token);
+
+        const hostParticipant = lobby.participants.find((p) => p.isHost);
+        const hostProfile = hostParticipant ? liveProfiles.get(hostParticipant.userId) : undefined;
+        const hostPaymentHandle =
+          String(hostProfile?.payment_handle ?? '') || hostParticipant?.paymentHandle || '';
+
+        const receiptsByUserId: Record<string, string> = {};
+        const selfieVerifiedByUserId: Record<string, boolean> = {};
+        for (const p of lobby.participants) {
+          if (p.paymentReceiptUrl) {
+            receiptsByUserId[p.userId] = p.paymentReceiptUrl;
+          }
+          const lp = liveProfiles.get(p.userId);
+          if (
+            isPhotoVerifiedValue(
+              (lp?.photo_verified as boolean | string | undefined) ??
+                (lp?.avatar_url as string | undefined)
+            ) ||
+            Boolean(p.photoVerified) ||
+            Boolean(p.hasSelfieBadge)
+          ) {
+            selfieVerifiedByUserId[p.userId] = true;
+          }
+        }
+
+        return sendJson(res, 200, {
+          fareScreenshotUrl: lobby.fareScreenshotUrl || '',
+          hostPaymentHandle,
+          receiptsByUserId,
+          selfieVerifiedByUserId,
+          lastActivityAt: lobby.lastActivityAt || lobby.createdAt,
+        });
+      }
+
+      // Default GET: list recent active & historical lobbies
+      const docs = await col
+        .find({})
+        .sort({ createdAt: -1 })
+        .limit(80)
+        .toArray();
+
+      return sendJson(res, 200, {
+        lobbies: docs.map(stripHeavyLobbyFields),
+      });
+    }
+
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'GET, POST');
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
+    const body = await readJsonBody(req);
+    const nowIso = new Date().toISOString();
+
+    switch (body.action) {
+      case 'create': {
+        const input = body.input;
+        if (!input?.stopId || !input.direction || !input.meetingPoint?.trim()) {
+          return sendJson(res, 400, { error: 'Missing required ride details.' });
+        }
+
+        const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+        const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId)
+          ? rawId.toLowerCase()
+          : crypto.randomUUID();
+        const shortCode = await generateUniqueShortCode(col);
+        const maxSeats: 4 | 6 = input.vehicleType === 'grab_6' ? 6 : 4;
+        const genderPreference: GenderPreference =
+          input.genderPreference === 'ladies_only' && profile.gender === 'female'
+            ? 'ladies_only'
+            : 'any';
+        const provider = normalizeProvider(input.rideProvider);
+
+        const hostParticipant: MongoParticipant = {
+          id: crypto.randomUUID(),
+          lobbyId: id,
+          userId: profile.id,
+          fullName: profile.fullName,
+          tpNumber: profile.tpNumber,
+          gender: profile.gender,
+          photoVerified: profile.photoVerified,
+          phoneNumber: '',
+          paymentHandle: profile.paymentHandle,
+          isHost: true,
+          isReady: true,
+          hasPaid: true,
+          paymentReceiptUrl: '',
+          ridesCompleted: profile.ridesCompleted,
+          lateCancels: profile.lateCancels,
+          unpaidFlags: profile.unpaidFlags,
+          unpaidFlagged: false,
+          hasSelfieBadge: profile.photoVerified,
+          joinedAt: nowIso,
+        };
+
+        const doc: MongoRideLobby = {
+          _id: id,
+          id,
+          shortCode,
+          hostId: profile.id,
+          stopId: input.stopId,
+          direction: input.direction,
+          rideProvider: provider,
+          vehicleType: input.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
+          maxSeats,
+          genderPreference,
+          departureLabel: input.departureLabel || 'Leaving now',
+          meetingPoint: input.meetingPoint.trim(),
+          status: 'open',
+          estimatedFareRm: Number(input.estimatedFareRm) || 0,
+          actualFareRm: null,
+          tollRm: 0,
+          fareScreenshotUrl: input.fareScreenshotUrl || '',
+          grabPlate: '',
+          grabCarModel: '',
+          grabEtaMins: null,
+          createdAt: nowIso,
+          lastActivityAt: nowIso,
+          participants: [hostParticipant],
+        };
+
+        await col.insertOne(doc);
+
+        await insertSupabaseSystemMessage(
+          id,
+          `${profile.fullName} opened a ${PROVIDER_NAMES[provider]} (${maxSeats}-seater) lobby with verified fare proof (RM ${doc.estimatedFareRm.toFixed(2)}).`,
+          profile.id,
+          token
+        );
+
+        return sendJson(res, 200, { lobby: stripHeavyLobbyFields(doc) });
+      }
+
+      case 'join': {
+        const lobbyId = body.lobbyId?.trim();
+        if (!lobbyId) return sendJson(res, 400, { error: 'Missing lobbyId.' });
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+
+        if (lobby.participants.some((p) => p.userId === profile.id)) {
+          return sendJson(res, 200, { ok: true });
+        }
+
+        if (!['open', 'ready'].includes(lobby.status)) {
+          return sendJson(res, 400, { error: 'This ride is no longer accepting new riders.' });
+        }
+        if (lobby.genderPreference === 'ladies_only' && profile.gender !== 'female') {
+          return sendJson(res, 403, { error: 'This ride lobby is restricted to Ladies-Only APU students.' });
+        }
+        if (profile.unpaidFlags > 0) {
+          return sendJson(res, 403, {
+            error: 'You have an unresolved unpaid fare flag. Settle your past split to join new rides.',
+          });
+        }
+        if (profile.joinCooldownUntil) {
+          const remMs = new Date(profile.joinCooldownUntil).getTime() - Date.now();
+          if (remMs > 0) {
+            const mins = Math.max(1, Math.ceil(remMs / 60_000));
+            return sendJson(res, 429, {
+              error: `You are on a ${mins}-min cooldown after a late cancellation. Please wait before joining another ride.`,
+            });
+          }
+        }
+
+        const newParticipant: MongoParticipant = {
+          id: crypto.randomUUID(),
+          lobbyId,
+          userId: profile.id,
+          fullName: profile.fullName,
+          tpNumber: profile.tpNumber,
+          gender: profile.gender,
+          photoVerified: profile.photoVerified,
+          phoneNumber: '',
+          paymentHandle: '',
+          isHost: false,
+          isReady: false,
+          hasPaid: false,
+          paymentReceiptUrl: '',
+          ridesCompleted: profile.ridesCompleted,
+          lateCancels: profile.lateCancels,
+          unpaidFlags: profile.unpaidFlags,
+          unpaidFlagged: false,
+          hasSelfieBadge: profile.photoVerified,
+          joinedAt: nowIso,
+        };
+
+        // Atomic seat-cap guard prevents concurrent overbooking
+        const updated = await col.findOneAndUpdate(
+          {
+            _id: lobbyId,
+            status: { $in: ['open', 'ready'] },
+            'participants.userId': { $ne: profile.id },
+            $expr: { $lt: [{ $size: '$participants' }, '$maxSeats'] },
+          },
+          {
+            $push: { participants: newParticipant },
+            $set: { lastActivityAt: nowIso },
+          },
+          { returnDocument: 'after' }
+        );
+
+        if (!updated) {
+          return sendJson(res, 409, { error: 'This ride lobby is already full.' });
+        }
+
+        await insertSupabaseSystemMessage(
+          lobbyId,
+          `${profile.fullName} (${profile.tpNumber}) joined the ride.`,
+          profile.id,
+          token
+        );
+
+        return sendJson(res, 200, { ok: true, lobby: stripHeavyLobbyFields(updated) });
+      }
+
+      case 'leave': {
+        const lobbyId = body.lobbyId?.trim();
+        if (!lobbyId) return sendJson(res, 400, { error: 'Missing lobbyId.' });
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+
+        const me = lobby.participants.find((p) => p.userId === profile.id);
+        if (!me) return sendJson(res, 200, { outcome: 'left', lateCancel: false });
+
+        if (!me.isHost && ['booked', 'on_the_way'].includes(lobby.status)) {
+          return sendJson(res, 400, {
+            error: 'Seats are locked once the ride is booked. Coordinate with your host in chat.',
+          });
+        }
+
+        const remaining = lobby.participants.filter((p) => p.userId !== profile.id);
+        if (remaining.length === 0) {
+          await col.updateOne(
+            { _id: lobbyId },
+            {
+              $set: {
+                status: 'cancelled',
+                fareScreenshotUrl: '',
+                participants: [],
+                lastActivityAt: nowIso,
+              },
+            }
+          );
+          await purgeSupabaseLobbyMessages(lobbyId, token);
+          return sendJson(res, 200, { outcome: 'cancelled', lateCancel: false });
+        }
+
+        const isLateCancel =
+          !me.isHost && me.isReady && ['open', 'ready'].includes(lobby.status);
+        const cooldownUntil = isLateCancel
+          ? new Date(Date.now() + 15 * 60_000).toISOString()
+          : null;
+
+        let newHostName: string | undefined;
+        let nextHostId = lobby.hostId;
+        const nextParticipants = remaining.map((p, idx) => {
+          if (me.isHost && idx === 0) {
+            newHostName = p.fullName;
+            nextHostId = p.userId;
+            return { ...p, isHost: true, isReady: true, hasPaid: true };
+          }
+          return p;
+        });
+
+        await col.updateOne(
+          { _id: lobbyId },
+          {
+            $set: {
+              hostId: nextHostId,
+              participants: nextParticipants,
+              lastActivityAt: nowIso,
+            },
+          }
+        );
+
+        if (isLateCancel) {
+          await patchSupabaseProfileServer(profile.id, {
+            late_cancels: profile.lateCancels + 1,
+            join_cooldown_until: cooldownUntil,
+          });
+        }
+
+        const leaveMsg = me.isHost && newHostName
+          ? `${profile.fullName} left the lobby. ${newHostName} is now the ride host.`
+          : isLateCancel
+            ? `${profile.fullName} left after marking Ready (15-min cooldown applied).`
+            : `${profile.fullName} left the ride lobby.`;
+        await insertSupabaseSystemMessage(lobbyId, leaveMsg, null, token);
+
+        return sendJson(res, 200, {
+          outcome: me.isHost ? 'transferred' : 'left',
+          newHostName,
+          lateCancel: isLateCancel,
+          cooldownUntil,
+        });
+      }
+
+      case 'remove-participant': {
+        const lobbyId = body.lobbyId?.trim();
+        const targetUserId = body.targetUserId?.trim();
+        if (!lobbyId || !targetUserId) {
+          return sendJson(res, 400, { error: 'Missing lobbyId or targetUserId.' });
+        }
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the ride host can remove a rider.' });
+        }
+        if (!['open', 'ready'].includes(lobby.status)) {
+          return sendJson(res, 400, { error: 'Riders cannot be removed once the ride is booked.' });
+        }
+
+        const target = lobby.participants.find((p) => p.userId === targetUserId && !p.isHost);
+        if (!target) return sendJson(res, 404, { error: 'Rider not found in this lobby.' });
+
+        await col.updateOne(
+          { _id: lobbyId },
+          {
+            $pull: { participants: { userId: targetUserId } },
+            $set: { lastActivityAt: nowIso },
+          }
+        );
+
+        if (target.isReady) {
+          const targetProfiles = await fetchSupabaseProfilesByIds([targetUserId], token);
+          const tp = targetProfiles.get(targetUserId);
+          await patchSupabaseProfileServer(targetUserId, {
+            late_cancels: Number(tp?.late_cancels ?? target.lateCancels ?? 0) + 1,
+            join_cooldown_until: new Date(Date.now() + 15 * 60_000).toISOString(),
+          });
+        }
+
+        const firstName = target.fullName.split(' ')[0];
+        await insertSupabaseSystemMessage(
+          lobbyId,
+          `Host removed ${firstName} to keep the ride moving.`,
+          profile.id,
+          token
+        );
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'confirm-paid': {
+        const lobbyId = body.lobbyId?.trim();
+        const targetUserId = body.targetUserId?.trim();
+        if (!lobbyId || !targetUserId) {
+          return sendJson(res, 400, { error: 'Missing lobbyId or targetUserId.' });
+        }
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the host can confirm payment.' });
+        }
+
+        const target = lobby.participants.find((p) => p.userId === targetUserId);
+        if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
+
+        const wasFlagged = Boolean(target.unpaidFlagged);
+        const nextParticipants = lobby.participants.map((p) =>
+          p.userId === targetUserId
+            ? {
+                ...p,
+                hasPaid: true,
+                unpaidFlagged: false,
+                unpaidFlags: wasFlagged ? Math.max(0, (p.unpaidFlags ?? 1) - 1) : p.unpaidFlags,
+              }
+            : p
+        );
+
+        await col.updateOne(
+          { _id: lobbyId },
+          { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
+        );
+
+        if (wasFlagged) {
+          const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
+          const tp = profMap.get(targetUserId);
+          await patchSupabaseProfileServer(targetUserId, {
+            unpaid_flags: Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1),
+          });
+        }
+
+        if (!['completed', 'cancelled'].includes(lobby.status)) {
+          const firstName = target.fullName.split(' ')[0];
+          const hostFirst = profile.fullName.split(' ')[0];
+          const notice =
+            body.amountRm !== undefined
+              ? `${hostFirst} confirmed ${firstName}’s payment (RM ${Number(body.amountRm).toFixed(2)}).`
+              : `${hostFirst} confirmed ${firstName}’s payment.`;
+          await insertSupabaseSystemMessage(lobbyId, notice, profile.id, token);
+        }
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'flag-unpaid': {
+        const lobbyId = body.lobbyId?.trim();
+        const targetUserId = body.targetUserId?.trim();
+        if (!lobbyId || !targetUserId) {
+          return sendJson(res, 400, { error: 'Missing lobbyId or targetUserId.' });
+        }
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the host can report an unpaid seat.' });
+        }
+        if (!['booked', 'on_the_way', 'completed'].includes(lobby.status)) {
+          return sendJson(res, 400, { error: 'Unpaid reports are only allowed after booking.' });
+        }
+
+        const target = lobby.participants.find((p) => p.userId === targetUserId && !p.isHost);
+        if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
+
+        const alreadyFlagged = Boolean(target.unpaidFlagged);
+        const nextParticipants = lobby.participants.map((p) =>
+          p.userId === targetUserId
+            ? {
+                ...p,
+                unpaidFlagged: true,
+                unpaidFlags: (p.unpaidFlags ?? 0) + (alreadyFlagged ? 0 : 1),
+              }
+            : p
+        );
+
+        await col.updateOne(
+          { _id: lobbyId },
+          { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
+        );
+
+        if (!alreadyFlagged) {
+          const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
+          const tp = profMap.get(targetUserId);
+          await patchSupabaseProfileServer(targetUserId, {
+            unpaid_flags: Number(tp?.unpaid_flags ?? 0) + 1,
+          });
+        }
+
+        if (!['completed', 'cancelled'].includes(lobby.status)) {
+          const firstName = target.fullName.split(' ')[0];
+          const hostFirst = profile.fullName.split(' ')[0];
+          const amtText =
+            body.amountRm !== undefined ? ` (RM ${Number(body.amountRm).toFixed(2)})` : '';
+          await insertSupabaseSystemMessage(
+            lobbyId,
+            `${hostFirst} reported ${firstName}’s share${amtText} as unpaid. Upload a verified payment receipt to clear this flag.`,
+            profile.id,
+            token
+          );
+        }
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'toggle-flag': {
+        const lobbyId = body.lobbyId?.trim();
+        const targetUserId = body.targetUserId?.trim();
+        const field = body.field;
+        const value = Boolean(body.value);
+        if (!lobbyId || !targetUserId || (field !== 'isReady' && field !== 'hasPaid')) {
+          return sendJson(res, 400, { error: 'Invalid toggle request.' });
+        }
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (profile.id !== targetUserId && lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Not authorized to update this seat.' });
+        }
+
+        const nextParticipants = lobby.participants.map((p) =>
+          p.userId === targetUserId ? { ...p, [field]: value } : p
+        );
+
+        await col.updateOne(
+          { _id: lobbyId },
+          { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
+        );
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'submit-receipt': {
+        const lobbyId = body.lobbyId?.trim();
+        const targetUserId = body.targetUserId?.trim();
+        const receiptUrl = (body.receiptUrl || '').trim();
+        if (!lobbyId || !targetUserId || !receiptUrl) {
+          return sendJson(res, 400, { error: 'Missing receipt details.' });
+        }
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (profile.id !== targetUserId && lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Not authorized to submit receipt for this seat.' });
+        }
+
+        const target = lobby.participants.find((p) => p.userId === targetUserId);
+        if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
+
+        const wasFlagged = Boolean(target.unpaidFlagged);
+        const nextParticipants = lobby.participants.map((p) =>
+          p.userId === targetUserId
+            ? {
+                ...p,
+                hasPaid: true,
+                paymentReceiptUrl: receiptUrl,
+                unpaidFlagged: false,
+                unpaidFlags: wasFlagged ? Math.max(0, (p.unpaidFlags ?? 1) - 1) : p.unpaidFlags,
+              }
+            : p
+        );
+
+        await col.updateOne(
+          { _id: lobbyId },
+          { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
+        );
+
+        if (wasFlagged) {
+          const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
+          const tp = profMap.get(targetUserId);
+          await patchSupabaseProfileServer(targetUserId, {
+            unpaid_flags: Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1),
+          });
+        }
+
+        if (!['completed', 'cancelled'].includes(lobby.status)) {
+          const firstName = profile.fullName.split(' ')[0];
+          const notice =
+            body.amountRm !== undefined
+              ? `${firstName} uploaded a verified payment receipt (RM ${Number(body.amountRm).toFixed(2)}).`
+              : `${firstName} uploaded a verified payment receipt.`;
+          await insertSupabaseSystemMessage(lobbyId, notice, profile.id, token);
+        }
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'update-booking': {
+        const lobbyId = body.lobbyId?.trim();
+        const updates = body.updates;
+        if (!lobbyId || !updates) {
+          return sendJson(res, 400, { error: 'Missing lobbyId or updates.' });
+        }
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the host can update booking details.' });
+        }
+
+        const prevStatus = lobby.status;
+        const nextStatus =
+          updates.status && VALID_STATUSES.has(updates.status) ? updates.status : lobby.status;
+        const isEndingRide = nextStatus === 'completed' || nextStatus === 'cancelled';
+
+        const nextDocPatch: Partial<MongoRideLobby> = {
+          status: nextStatus,
+          lastActivityAt: nowIso,
+        };
+        if (updates.rideProvider !== undefined) {
+          nextDocPatch.rideProvider = normalizeProvider(updates.rideProvider);
+        }
+        if (updates.actualFareRm !== undefined) {
+          nextDocPatch.actualFareRm = updates.actualFareRm;
+        }
+        if (updates.tollRm !== undefined) {
+          nextDocPatch.tollRm = Number(updates.tollRm) || 0;
+        }
+        if (updates.grabPlate !== undefined) {
+          nextDocPatch.grabPlate = updates.grabPlate;
+        }
+        if (updates.grabCarModel !== undefined) {
+          nextDocPatch.grabCarModel = updates.grabCarModel;
+        }
+        if (updates.grabEtaMins !== undefined) {
+          nextDocPatch.grabEtaMins = updates.grabEtaMins;
+        }
+        if (isEndingRide) {
+          nextDocPatch.fareScreenshotUrl = '';
+          nextDocPatch.participants = lobby.participants.map((p) => ({
+            ...p,
+            paymentReceiptUrl: '',
+          }));
+        } else if (updates.fareScreenshotUrl !== undefined) {
+          nextDocPatch.fareScreenshotUrl = updates.fareScreenshotUrl;
+        }
+
+        const mergedLobby: MongoRideLobby = { ...lobby, ...nextDocPatch };
+        await col.updateOne({ _id: lobbyId }, { $set: nextDocPatch });
+
+        let savingsPerRider = 0;
+        if (nextStatus === 'completed' && prevStatus !== 'completed') {
+          savingsPerRider = computeSavingsPerRider(mergedLobby);
+          const participantIds = mergedLobby.participants.map((p) => p.userId);
+          const profMap = await fetchSupabaseProfilesByIds(participantIds, token);
+          await Promise.all(
+            participantIds.map((uid) => {
+              const pRow = profMap.get(uid);
+              return patchSupabaseProfileServer(uid, {
+                rides_completed: Number(pRow?.rides_completed ?? 0) + 1,
+                total_saved_rm: Number(
+                  (Number(pRow?.total_saved_rm ?? 0) + savingsPerRider).toFixed(2)
+                ),
+              });
+            })
+          );
+        }
+
+        if (isEndingRide) {
+          await purgeSupabaseLobbyMessages(lobbyId, token);
+        } else if (updates.status && updates.status !== prevStatus) {
+          const provName = PROVIDER_NAMES[mergedLobby.rideProvider];
+          const msgMap: Record<string, string> = {
+            ready: `All riders ready — host is about to book ${provName}!`,
+            booked: `${provName} booked!${mergedLobby.grabPlate ? ` Plate: ${mergedLobby.grabPlate}` : ''}${mergedLobby.grabCarModel ? ` (${mergedLobby.grabCarModel})` : ''}`,
+            on_the_way: 'On the way! Remember to settle your split via DuitNow / TnG.',
+          };
+          if (msgMap[nextStatus]) {
+            await insertSupabaseSystemMessage(lobbyId, msgMap[nextStatus], profile.id, token);
+          }
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          isEndingRide,
+          savingsPerRider,
+        });
+      }
+
+      case 'update-fare-proof': {
+        const lobbyId = body.lobbyId?.trim();
+        const payload = body.payload;
+        if (!lobbyId || !payload) {
+          return sendJson(res, 400, { error: 'Missing fare proof payload.' });
+        }
+
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby || ['completed', 'cancelled'].includes(lobby.status)) {
+          return sendJson(res, 400, { error: 'Lobby is no longer active.' });
+        }
+        const isMember = lobby.participants.some((p) => p.userId === profile.id);
+        if (!isMember) {
+          return sendJson(res, 403, { error: 'Join the ride before updating fare proof.' });
+        }
+
+        const patch: Partial<MongoRideLobby> = { lastActivityAt: nowIso };
+        if (payload.fareScreenshotUrl) patch.fareScreenshotUrl = payload.fareScreenshotUrl;
+        if (payload.actualFareRm !== undefined) patch.actualFareRm = Number(payload.actualFareRm);
+        if (payload.rideProvider) patch.rideProvider = normalizeProvider(payload.rideProvider);
+        if (payload.grabPlate) patch.grabPlate = payload.grabPlate.toUpperCase();
+        if (payload.grabCarModel) patch.grabCarModel = payload.grabCarModel;
+        if (payload.grabEtaMins !== undefined) patch.grabEtaMins = payload.grabEtaMins;
+
+        await col.updateOne({ _id: lobbyId }, { $set: patch });
+
+        const isDriverOnly =
+          !payload.fareScreenshotUrl && Boolean(payload.grabPlate || payload.grabCarModel);
+        const parts = [
+          isDriverOnly
+            ? `${profile.fullName.split(' ')[0]} shared verified driver details`
+            : `${profile.fullName.split(' ')[0]} updated the verified fare screenshot`,
+        ];
+        if (payload.actualFareRm !== undefined) {
+          parts.push(`(RM ${Number(payload.actualFareRm).toFixed(2)})`);
+        }
+        if (payload.grabPlate) parts.push(`· Plate ${payload.grabPlate.toUpperCase()}`);
+        if (payload.grabCarModel) parts.push(`(${payload.grabCarModel})`);
+        if (payload.grabEtaMins !== undefined) parts.push(`· ETA ${payload.grabEtaMins}m`);
+
+        await insertSupabaseSystemMessage(lobbyId, `${parts.join(' ')}.`, null, token);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'extend-activity': {
+        const lobbyId = body.lobbyId?.trim();
+        if (!lobbyId) return sendJson(res, 400, { error: 'Missing lobbyId.' });
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the host can extend lobby activity.' });
+        }
+
+        await col.updateOne({ _id: lobbyId }, { $set: { lastActivityAt: nowIso } });
+        await insertSupabaseSystemMessage(
+          lobbyId,
+          `${profile.fullName.split(' ')[0]} kept the ride open for another 15 minutes.`,
+          profile.id,
+          token
+        );
+        return sendJson(res, 200, { ok: true });
+      }
+
+      case 'report-stop': {
+        const stopId = body.stopId?.trim();
+        const direction = body.direction === 'from_apu' ? 'from_apu' : 'to_apu';
+        const status = body.pulseStatus;
+        if (!stopId || !status || !['packed', 'delayed', 'no_bus'].includes(status)) {
+          return sendJson(res, 400, { error: 'Invalid bus stop report.' });
+        }
+
+        const id = crypto.randomUUID();
+        const doc: MongoStopReport = {
+          _id: id,
+          id,
+          stopId,
+          direction,
+          userId: profile.id,
+          status,
+          createdAt: nowIso,
+          expiresAt: new Date(Date.now() + 15 * 60_000),
+        };
+        await stopReports.insertOne(doc);
+        return sendJson(res, 200, { ok: true, id });
+      }
+
+      case 'submit-fare-quote': {
+        const q = body.quote;
+        if (!q?.stopId || !Number.isFinite(Number(q.fareRm)) || Number(q.fareRm) <= 0) {
+          return sendJson(res, 400, { error: 'Invalid fare quote.' });
+        }
+
+        const id = crypto.randomUUID();
+        const doc: MongoFareQuote = {
+          _id: id,
+          id,
+          stopId: q.stopId,
+          direction: q.direction === 'from_apu' ? 'from_apu' : 'to_apu',
+          rideProvider: normalizeProvider(q.rideProvider),
+          vehicleType: q.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
+          fareRm: Number(Number(q.fareRm).toFixed(2)),
+          userId: profile.id,
+          reporterName: profile.fullName,
+          createdAt: nowIso,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        };
+        await fareQuotes.insertOne(doc);
+        return sendJson(res, 200, {
+          quote: {
+            id: doc.id,
+            stopId: doc.stopId,
+            direction: doc.direction,
+            rideProvider: doc.rideProvider,
+            vehicleType: doc.vehicleType,
+            fareRm: doc.fareRm,
+            userId: doc.userId,
+            reporterName: doc.reporterName,
+            createdAt: doc.createdAt,
+          },
+        });
+      }
+
+      case 'cancel': {
+        const lobbyId = body.lobbyId?.trim();
+        if (!lobbyId) return sendJson(res, 400, { error: 'Missing lobbyId.' });
+        const lobby = await col.findOne({ _id: lobbyId });
+        if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (lobby.hostId !== profile.id) {
+          return sendJson(res, 403, { error: 'Only the host can cancel this ride.' });
+        }
+
+        await col.updateOne(
+          { _id: lobbyId },
+          {
+            $set: {
+              status: 'cancelled',
+              fareScreenshotUrl: '',
+              participants: lobby.participants.map((p) => ({
+                ...p,
+                paymentReceiptUrl: '',
+              })),
+              lastActivityAt: nowIso,
+            },
+          }
+        );
+        await purgeSupabaseLobbyMessages(lobbyId, token);
+
+        return sendJson(res, 200, { ok: true });
+      }
+
+      default:
+        return sendJson(res, 400, { error: `Unknown rides action: ${String(body.action)}` });
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'MongoDB rides request failed.';
+    if (message === 'MONGODB_NOT_CONFIGURED') {
+      return sendJson(res, 503, { error: 'MONGODB_NOT_CONFIGURED' });
+    }
+    return sendJson(res, 500, { error: message });
+  }
+}

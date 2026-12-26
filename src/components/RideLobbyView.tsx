@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BadgeCheck,
   Bell,
   Car,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -22,16 +24,13 @@ import {
   QrCode,
   Receipt,
   RefreshCw,
-  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
   UserCheck,
   UserMinus,
   UserPlus,
-  Users,
   Wallet,
-  XCircle,
 } from 'lucide-react';
 import {
   buildProviderBookingLink,
@@ -43,14 +42,10 @@ import { dataService } from '../lib/dataService';
 import {
   analyzeBookingScreenshot,
   analyzeFareScreenshot,
-  type FareAnalysisResult,
 } from '../lib/fareVerification';
-import {
-  analyzePaymentReceipt,
-  type PaymentReceiptAnalysisResult,
-} from '../lib/paymentReceiptVerification';
+import { notifyInApp } from '../lib/inAppNotification';
+import { analyzePaymentReceipt } from '../lib/paymentReceiptVerification';
 import { findLatestSharedRide, parseSharedRideText } from '../lib/rideShareLink';
-import { LobbyRouteMap } from './LobbyRouteMap';
 import {
   calculateFareBreakdown,
   formatRm,
@@ -58,7 +53,7 @@ import {
   getRouteEndpoints,
   isFareScreenshotImage,
   isPaymentQrImage,
-  isProfilePhotoImage,
+  isPhotoVerified,
   parseMeetingPoint,
   timeAgo,
 } from '../lib/utils';
@@ -97,61 +92,6 @@ function getStepIndex(status: LobbyStatus): number {
   return 3;
 }
 
-interface DemoSandboxState {
-  rider: RideParticipant | null;
-  messages: RideMessage[];
-}
-
-function getDemoSandboxKey(lobbyId: string) {
-  return `fairshare_demo_sandbox_${lobbyId}`;
-}
-
-function loadDemoSandbox(lobbyId: string): DemoSandboxState {
-  try {
-    const raw = sessionStorage.getItem(getDemoSandboxKey(lobbyId));
-    if (raw) {
-      const parsed = JSON.parse(raw) as DemoSandboxState;
-      return {
-        rider: parsed.rider ?? null,
-        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-      };
-    }
-  } catch {
-    // Ignore storage issues
-  }
-  return { rider: null, messages: [] };
-}
-
-function saveDemoSandbox(lobbyId: string, state: DemoSandboxState) {
-  try {
-    sessionStorage.setItem(getDemoSandboxKey(lobbyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage issues
-  }
-}
-
-function createDemoRider(lobby: RideLobby): RideParticipant {
-  const isLadies = lobby.genderPreference === 'ladies_only';
-  return {
-    id: `demo-part-${lobby.id}`,
-    lobbyId: lobby.id,
-    userId: 'demo-corider-preview',
-    fullName: isLadies ? 'Nurul Aina' : 'Aiman Hakim',
-    tpNumber: isLadies ? 'TP072519' : 'TP071204',
-    gender: isLadies ? 'female' : 'male',
-    avatarUrl: '',
-    phoneNumber: '',
-    paymentHandle: '',
-    isHost: false,
-    isReady: false,
-    hasPaid: false,
-    ridesCompleted: 6,
-    lateCancels: 0,
-    unpaidFlags: 0,
-    joinedAt: new Date().toISOString(),
-  };
-}
-
 export function RideLobbyView({
   lobby,
   currentUser,
@@ -167,12 +107,6 @@ export function RideLobbyView({
   const [actionBusyRiderId, setActionBusyRiderId] = useState<string | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Interactive Demo Co-Rider Sandbox (view & chat from another student's perspective)
-  const [demoSandbox, setDemoSandbox] = useState<DemoSandboxState>(() =>
-    loadDemoSandbox(lobby.id)
-  );
-  const [asDemoRider, setAsDemoRider] = useState(false);
-
   // Host booking / fare editor state
   const [providerInput, setProviderInput] = useState<RideProvider>(lobby.rideProvider ?? 'grab');
   const [fareInput, setFareInput] = useState(
@@ -184,38 +118,24 @@ export function RideLobbyView({
   const [savingBooking, setSavingBooking] = useState(false);
 
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [copiedTrackLink, setCopiedTrackLink] = useState(false);
   const [payQrOpen, setPayQrOpen] = useState(false);
   const [inspectRider, setInspectRider] = useState<RideParticipant | null>(null);
   const [fareProofOpen, setFareProofOpen] = useState(false);
   const [receiptTargetRider, setReceiptTargetRider] = useState<RideParticipant | null>(null);
   const [viewReceiptRider, setViewReceiptRider] = useState<RideParticipant | null>(null);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
-  const [receiptAnalysis, setReceiptAnalysis] = useState<PaymentReceiptAnalysisResult | null>(null);
   const [uploadingFareProof, setUploadingFareProof] = useState(false);
   const [uploadingBookingProof, setUploadingBookingProof] = useState(false);
-  const [proofAnalysis, setProofAnalysis] = useState<FareAnalysisResult | null>(null);
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [sharingLiveLink, setSharingLiveLink] = useState(false);
+  const [showExtraBooking, setShowExtraBooking] = useState(false);
   const [simulating, setSimulating] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
 
   const fareProofInputId = useId();
   const bookingProofInputId = useId();
   const receiptInputId = useId();
   const chatEndRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setDemoSandbox(loadDemoSandbox(lobby.id));
-    setAsDemoRider(false);
-  }, [lobby.id]);
-
-  const updateDemoSandbox = (updater: (prev: DemoSandboxState) => DemoSandboxState) => {
-    setDemoSandbox((prev) => {
-      const next = updater(prev);
-      saveDemoSandbox(lobby.id, next);
-      return next;
-    });
-  };
 
   useEffect(() => {
     setProviderInput(lobby.rideProvider ?? 'grab');
@@ -226,46 +146,44 @@ export function RideLobbyView({
   }, [lobby.rideProvider, lobby.actualFareRm, lobby.estimatedFareRm, lobby.tollRm, lobby.grabPlate, lobby.grabCarModel]);
 
   const provider = getRideProvider(lobby.rideProvider);
+  const handoffProvider = getRideProvider(providerInput);
   const bookingLink = buildProviderBookingLink(
-    provider.id,
+    handoffProvider.id,
     lobby.stopId,
     lobby.direction,
     lobby.meetingPoint
   );
 
-  const displayParticipants = useMemo(() => {
-    if (!demoSandbox.rider) return lobby.participants;
-    if (lobby.participants.some((p) => p.userId === demoSandbox.rider?.userId)) {
-      return lobby.participants;
-    }
-    return [...lobby.participants, demoSandbox.rider];
-  }, [lobby.participants, demoSandbox.rider]);
+  const displayParticipants = lobby.participants;
+
+  const isRideEnded = lobby.status === 'completed' || lobby.status === 'cancelled';
 
   const displayMessages = useMemo(() => {
-    if (demoSandbox.messages.length === 0) return messages;
-    return [...messages, ...demoSandbox.messages].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-    );
-  }, [messages, demoSandbox.messages]);
+    if (isRideEnded) return [];
+    return messages;
+  }, [isRideEnded, messages]);
+
+  // Ensure chat tab closes immediately once a ride is completed or cancelled
+  useEffect(() => {
+    if (isRideEnded && activeTab !== 'ride') {
+      setActiveTab('ride');
+    }
+  }, [isRideEnded, activeTab]);
 
   const latestSharedRide = useMemo(
     () => findLatestSharedRide(displayMessages),
     [displayMessages]
   );
 
-  const displayLobby = useMemo(
-    () => ({ ...lobby, participants: displayParticipants }),
-    [lobby, displayParticipants]
-  );
+  const displayLobby = lobby;
 
   useEffect(() => {
     if (activeTab === 'chat') {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [displayMessages.length, activeTab, asDemoRider]);
+  }, [displayMessages.length, activeTab]);
 
-  const effectiveUserId =
-    asDemoRider && demoSandbox.rider ? demoSandbox.rider.userId : currentUser.id;
+  const effectiveUserId = currentUser.id;
   const isHost = lobby.hostId === effectiveUserId;
   const hostParticipant = displayParticipants.find((p) => p.isHost);
   const myParticipant = displayParticipants.find((p) => p.userId === effectiveUserId);
@@ -282,39 +200,8 @@ export function RideLobbyView({
   const seatsLeft = Math.max(0, lobby.maxSeats - displayParticipants.length);
   const isDemo = !dataService.isLiveMode();
 
-  const flashNotice = (msg: string) => {
-    setFeedback(msg);
-    setTimeout(() => setFeedback(null), 2600);
-  };
-
-  const handleStartDemoCoRider = () => {
-    if (demoSandbox.rider) {
-      setAsDemoRider(true);
-      return;
-    }
-    const rider = createDemoRider(lobby);
-    const seatNum = Math.min(lobby.maxSeats, lobby.participants.length + 1);
-    const joinMsg: RideMessage = {
-      id: `demo-sys-${Date.now()}`,
-      lobbyId: lobby.id,
-      userId: null,
-      senderName: 'FairShare',
-      body: `${rider.fullName} (${rider.tpNumber}) joined seat #${seatNum} (Demo preview).`,
-      isSystem: true,
-      createdAt: new Date().toISOString(),
-    };
-    updateDemoSandbox((prev) => ({
-      rider,
-      messages: [...prev.messages, joinMsg],
-    }));
-    setAsDemoRider(true);
-    flashNotice(`Switched to ${rider.fullName} — try chatting or checking the split!`);
-  };
-
-  const handleResetDemoSandbox = () => {
-    setAsDemoRider(false);
-    updateDemoSandbox(() => ({ rider: null, messages: [] }));
-    flashNotice('Demo co-rider preview cleared.');
+  const flashNotice = (msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    notifyInApp({ tone, title: msg });
   };
 
   const copyText = async (key: string, text: string) => {
@@ -329,14 +216,6 @@ export function RideLobbyView({
 
   const handleToggleReady = async () => {
     if (!myParticipant) return;
-    if (asDemoRider && demoSandbox.rider) {
-      const nextReady = !demoSandbox.rider.isReady;
-      updateDemoSandbox((prev) => ({
-        ...prev,
-        rider: prev.rider ? { ...prev.rider, isReady: nextReady } : null,
-      }));
-      return;
-    }
     await dataService.toggleParticipantFlag(
       lobby.id,
       currentUser.id,
@@ -354,33 +233,17 @@ export function RideLobbyView({
         return;
       }
       if (!isHost) return;
-      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
-        updateDemoSandbox((prev) => ({
-          ...prev,
-          rider: prev.rider ? { ...prev.rider, hasPaid: false, paymentReceiptUrl: '' } : null,
-        }));
-        return;
-      }
       await dataService.toggleParticipantFlag(lobby.id, rider.userId, 'hasPaid', false);
       await onRefresh();
       return;
     }
 
     // Marking as Paid REQUIRES uploading a verified payment receipt!
-    setReceiptAnalysis(null);
     setReceiptTargetRider(rider);
   };
 
   const handleMarkUnpaidFromViewer = async (rider: RideParticipant) => {
     if (!isHost) return;
-    if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
-      updateDemoSandbox((prev) => ({
-        ...prev,
-        rider: prev.rider ? { ...prev.rider, hasPaid: false, paymentReceiptUrl: '' } : null,
-      }));
-      setViewReceiptRider(null);
-      return;
-    }
     await dataService.toggleParticipantFlag(lobby.id, rider.userId, 'hasPaid', false);
     setViewReceiptRider(null);
     await onRefresh();
@@ -391,37 +254,30 @@ export function RideLobbyView({
     const file = e.target.files?.[0];
     if (!file || !receiptTargetRider) return;
     setUploadingReceipt(true);
-    setReceiptAnalysis(null);
     try {
       const analysis = await analyzePaymentReceipt(file, breakdown.perPersonCurrent);
-      setReceiptAnalysis(analysis);
       if (!analysis.ok || !analysis.dataUrl) {
+        notifyInApp({
+          tone: 'error',
+          title: analysis.summary || 'Receipt rejected',
+          message: analysis.reason,
+        });
         return;
       }
 
-      if (demoSandbox.rider && receiptTargetRider.userId === demoSandbox.rider.userId) {
-        updateDemoSandbox((prev) => ({
-          ...prev,
-          rider: prev.rider
-            ? { ...prev.rider, hasPaid: true, paymentReceiptUrl: analysis.dataUrl }
-            : null,
-        }));
-      } else {
-        await dataService.submitPaymentReceipt(
-          lobby.id,
-          receiptTargetRider.userId,
-          currentUser,
-          analysis.dataUrl,
-          analysis.detectedAmountRm
-        );
-        await onRefresh();
-      }
+      await dataService.submitPaymentReceipt(
+        lobby.id,
+        receiptTargetRider.userId,
+        currentUser,
+        analysis.dataUrl,
+        analysis.detectedAmountRm
+      );
+      await onRefresh();
 
       setReceiptTargetRider(null);
-      setReceiptAnalysis(null);
-      flashNotice(analysis.summary);
+      flashNotice(analysis.summary, 'success');
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : 'Could not verify payment receipt.');
+      flashNotice(err instanceof Error ? err.message : 'Could not verify payment receipt.', 'error');
     } finally {
       setUploadingReceipt(false);
       e.target.value = '';
@@ -482,25 +338,15 @@ export function RideLobbyView({
     if (!isHost) return;
     setActionBusyRiderId(rider.userId);
     try {
-      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
-        updateDemoSandbox((prev) => ({
-          ...prev,
-          rider: prev.rider
-            ? { ...prev.rider, hasPaid: true, unpaidFlagged: false }
-            : null,
-        }));
-      } else {
-        await dataService.confirmPaymentReceived(
-          lobby.id,
-          rider.userId,
-          rider.fullName,
-          currentUser,
-          breakdown.perPersonCurrent
-        );
-        await onRefresh();
-      }
+      await dataService.confirmPaymentReceived(
+        lobby.id,
+        rider.userId,
+        rider.fullName,
+        currentUser,
+        breakdown.perPersonCurrent
+      );
+      await onRefresh();
       setReceiptTargetRider(null);
-      setReceiptAnalysis(null);
       setInspectRider(null);
       flashNotice(`Confirmed payment from ${rider.fullName.split(' ')[0]}.`);
     } catch (err) {
@@ -522,12 +368,8 @@ export function RideLobbyView({
     }
     setActionBusyRiderId(rider.userId);
     try {
-      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
-        handleResetDemoSandbox();
-      } else {
-        await dataService.removeParticipant(lobby.id, rider.userId, rider.fullName, currentUser);
-        await onRefresh();
-      }
+      await dataService.removeParticipant(lobby.id, rider.userId, rider.fullName, currentUser);
+      await onRefresh();
       setInspectRider(null);
       flashNotice(`Removed ${firstName} from the lobby.`);
     } catch (err) {
@@ -549,27 +391,14 @@ export function RideLobbyView({
     }
     setActionBusyRiderId(rider.userId);
     try {
-      if (demoSandbox.rider && rider.userId === demoSandbox.rider.userId) {
-        updateDemoSandbox((prev) => ({
-          ...prev,
-          rider: prev.rider
-            ? {
-                ...prev.rider,
-                unpaidFlagged: true,
-                unpaidFlags: (prev.rider.unpaidFlags ?? 0) + (prev.rider.unpaidFlagged ? 0 : 1),
-              }
-            : null,
-        }));
-      } else {
-        await dataService.flagUnpaidParticipant(
-          lobby.id,
-          rider.userId,
-          rider.fullName,
-          currentUser,
-          breakdown.perPersonCurrent
-        );
-        await onRefresh();
-      }
+      await dataService.flagUnpaidParticipant(
+        lobby.id,
+        rider.userId,
+        rider.fullName,
+        currentUser,
+        breakdown.perPersonCurrent
+      );
+      await onRefresh();
       setInspectRider(null);
       flashNotice(`Flagged ${firstName}’s unpaid share on their APU account.`);
     } catch (err) {
@@ -597,27 +426,9 @@ export function RideLobbyView({
 
   const handleSendChat = async (e?: FormEvent, presetText?: string) => {
     e?.preventDefault();
+    if (isRideEnded) return;
     const text = (presetText ?? chatText).trim();
     if (!text) return;
-
-    if (asDemoRider && demoSandbox.rider) {
-      const rider = demoSandbox.rider;
-      const msg: RideMessage = {
-        id: `demo-msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        lobbyId: lobby.id,
-        userId: rider.userId,
-        senderName: rider.fullName,
-        body: text,
-        isSystem: false,
-        createdAt: new Date().toISOString(),
-      };
-      updateDemoSandbox((prev) => ({
-        ...prev,
-        messages: [...prev.messages, msg],
-      }));
-      if (!presetText) setChatText('');
-      return;
-    }
 
     setSendingMsg(true);
     try {
@@ -693,15 +504,16 @@ export function RideLobbyView({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingFareProof(true);
-    setProofAnalysis(null);
     try {
       const analysis = await analyzeFareScreenshot(file, lobby.vehicleType);
-      setProofAnalysis(analysis);
       if (!analysis.ok || !analysis.dataUrl) {
-        flashNotice(
-          analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.'
-        );
+        notifyInApp({
+          tone: 'error',
+          title: analysis.summary || 'Screenshot rejected',
+          message:
+            analysis.reason ||
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.',
+        });
         return;
       }
       if (analysis.detectedProvider) {
@@ -716,9 +528,9 @@ export function RideLobbyView({
         rideProvider: analysis.detectedProvider,
       });
       await onRefresh();
-      flashNotice(analysis.summary);
+      flashNotice(analysis.summary, 'success');
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : 'Could not verify fare screenshot.');
+      flashNotice(err instanceof Error ? err.message : 'Could not verify fare screenshot.', 'error');
     } finally {
       setUploadingFareProof(false);
       e.target.value = '';
@@ -729,15 +541,16 @@ export function RideLobbyView({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingBookingProof(true);
-    setProofAnalysis(null);
     try {
       const analysis = await analyzeBookingScreenshot(file, lobby.vehicleType);
-      setProofAnalysis(analysis);
       if (!analysis.ok || !analysis.dataUrl) {
-        flashNotice(
-          analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim booking screenshot.'
-        );
+        notifyInApp({
+          tone: 'error',
+          title: analysis.summary || 'Screenshot rejected',
+          message:
+            analysis.reason ||
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim booking screenshot.',
+        });
         return;
       }
       if (analysis.detectedProvider) {
@@ -764,9 +577,9 @@ export function RideLobbyView({
         grabEtaMins: analysis.detectedEtaMins,
       });
       await onRefresh();
-      flashNotice(analysis.summary);
+      flashNotice(analysis.summary, 'success');
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : 'Could not verify booking screenshot.');
+      flashNotice(err instanceof Error ? err.message : 'Could not verify booking screenshot.', 'error');
     } finally {
       setUploadingBookingProof(false);
       e.target.value = '';
@@ -781,10 +594,6 @@ export function RideLobbyView({
   }, [lobby.participants, effectiveUserId]);
 
   const handleLeave = async () => {
-    if (asDemoRider) {
-      handleResetDemoSandbox();
-      return;
-    }
     if (isSeatLocked) {
       flashNotice('Your seat is locked once the ride is booked. Message your host in chat.');
       return;
@@ -898,136 +707,57 @@ export function RideLobbyView({
           </button>
         </div>
 
-        {/* Ride / Chat Sub-tabs */}
-        <div
-          className="grid grid-cols-2 p-1 rounded-2xl mt-3"
-          style={{ backgroundColor: 'var(--bg-elevated)' }}
-          role="tablist"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'ride'}
-            onClick={() => setActiveTab('ride')}
-            className="py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
-            style={
-              activeTab === 'ride'
-                ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                : { color: 'var(--text-secondary)' }
-            }
+        {/* Ride / Chat Sub-tabs (hidden once ride is completed or cancelled) */}
+        {!isRideEnded && (
+          <div
+            className="grid grid-cols-2 p-1 rounded-2xl mt-3"
+            style={{ backgroundColor: 'var(--bg-elevated)' }}
+            role="tablist"
           >
-            <Car className="w-3.5 h-3.5" />
-            Ride & Fare Split
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'chat'}
-            onClick={() => setActiveTab('chat')}
-            className="py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
-            style={
-              activeTab === 'chat'
-                ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                : { color: 'var(--text-secondary)' }
-            }
-          >
-            <MessageCircle className="w-3.5 h-3.5" />
-            Group Chat
-            <span
-              className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-num"
-              style={{
-                backgroundColor: 'var(--brand-soft)',
-                color: 'var(--brand)',
-              }}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'ride'}
+              onClick={() => setActiveTab('ride')}
+              className="py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={
+                activeTab === 'ride'
+                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                  : { color: 'var(--text-secondary)' }
+              }
             >
-              {displayMessages.length}
-            </span>
-          </button>
-        </div>
-
-        {/* Interactive Demo Co-Rider Switcher (test lobby & chat from another account) */}
-        <div
-          className="mt-2.5 px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2"
-          style={{
-            backgroundColor: asDemoRider ? 'var(--amber-soft)' : 'var(--bg-elevated)',
-            borderColor: asDemoRider ? 'color-mix(in srgb, var(--amber) 35%, transparent)' : 'var(--border-subtle)',
-          }}
-        >
-          {demoSandbox.rider ? (
-            <>
-              <div className="flex items-center gap-1 min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => setAsDemoRider(false)}
-                  className="flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors truncate"
-                  style={
-                    !asDemoRider
-                      ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
-                >
-                  <UserCheck className="w-3 h-3 shrink-0" />
-                  <span className="truncate">You</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAsDemoRider(true)}
-                  className="flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors truncate"
-                  style={
-                    asDemoRider
-                      ? { backgroundColor: 'var(--brand)', color: 'var(--brand-text)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
-                >
-                  <Users className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{demoSandbox.rider.fullName.split(' ')[0]} (Demo)</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={handleResetDemoSandbox}
-                title="Clear demo co-rider"
-                aria-label="Clear demo co-rider"
-                className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-colors hover:bg-black/5"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold min-w-0" style={{ color: 'var(--text-secondary)' }}>
-                <Users className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} />
-                <span className="truncate">Test chat &amp; lobby as another student</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleStartDemoCoRider}
-                className="px-2.5 py-1 rounded-xl text-[11px] font-extrabold cursor-pointer shrink-0 transition-transform active:scale-[0.97]"
+              <Car className="w-3.5 h-3.5" />
+              Ride & Fare Split
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
+              onClick={() => setActiveTab('chat')}
+              className="py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={
+                activeTab === 'chat'
+                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Group Chat
+              <span
+                className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-num"
                 style={{
-                  backgroundColor: 'var(--brand)',
-                  color: 'var(--brand-text)',
+                  backgroundColor: 'var(--brand-soft)',
+                  color: 'var(--brand)',
                 }}
               >
-                Switch View
-              </button>
-            </>
-          )}
-        </div>
+                {displayMessages.length}
+              </span>
+            </button>
+          </div>
+        )}
       </header>
 
-      {feedback && (
-        <div
-          role="status"
-          className="mx-4 mt-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2"
-          style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          {feedback}
-        </div>
-      )}
-
-      {activeTab === 'ride' ? (
+      {activeTab === 'ride' || isRideEnded ? (
         <div className="p-4 pb-10 space-y-4">
           {/* Status Stepper */}
           <div
@@ -1101,8 +831,108 @@ export function RideLobbyView({
             </div>
           </div>
 
-          {/* Interactive Route Map + Driver Plate & Live Tracking Dock */}
-          <LobbyRouteMap lobby={lobby} sharedRide={latestSharedRide} />
+          {/* Driver Plate & Live Tracking Card (shown once driver plate, car model, or live link is added) */}
+          {(lobby.grabPlate || latestSharedRide?.plate || lobby.grabCarModel || latestSharedRide) && (
+            <section
+              className="rounded-3xl p-3.5 border space-y-2.5"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: provider.badgeBg, color: provider.badgeFg }}
+                  >
+                    <Car className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(lobby.grabPlate || latestSharedRide?.plate) && (
+                        <span className="text-sm font-black font-mono-num tracking-wide">
+                          {lobby.grabPlate || latestSharedRide?.plate}
+                        </span>
+                      )}
+                      <span
+                        className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                        style={{ backgroundColor: provider.badgeBg, color: provider.badgeFg }}
+                      >
+                        {provider.name}
+                      </span>
+                      {latestSharedRide && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full animate-pulse"
+                            style={{ backgroundColor: 'var(--brand)' }}
+                          />
+                          LIVE
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      {lobby.grabCarModel ||
+                        (latestSharedRide ? 'Live ride tracking link shared' : 'Assigned vehicle')}
+                      {lobby.grabEtaMins ? ` · Arriving in ${lobby.grabEtaMins} min` : ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {latestSharedRide && (
+                <div className="grid grid-cols-[1fr_auto] gap-2">
+                  <a
+                    href={latestSharedRide.trackingUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="py-2.5 px-3.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 no-underline"
+                    style={{
+                      backgroundColor: 'var(--brand)',
+                      color: 'var(--brand-text)',
+                    }}
+                  >
+                    <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Track Live Driver on {provider.name}</span>
+                    <ExternalLink className="w-3 h-3 opacity-85" aria-hidden="true" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(latestSharedRide.trackingUrl);
+                        setCopiedTrackLink(true);
+                        window.setTimeout(() => setCopiedTrackLink(false), 1800);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    className="px-3 py-2.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1 cursor-pointer fs-focus-ring"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {copiedTrackLink ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Share</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Pre-Boarding Payment Gate Banner (Co-rider action required) */}
           {!isHost &&
@@ -1156,7 +986,6 @@ export function RideLobbyView({
                   <button
                     type="button"
                     onClick={() => {
-                      setReceiptAnalysis(null);
                       setReceiptTargetRider(myParticipant);
                     }}
                     className={`py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring ${
@@ -1287,21 +1116,21 @@ export function RideLobbyView({
 
           {/* Riders & Seat Tracker */}
           <section
-            className="rounded-3xl p-4 border space-y-3"
+            className="fs-riders-card rounded-3xl p-3.5 sm:p-4 border space-y-2.5"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
             }}
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-extrabold m-0">
+            <div className="flex items-center justify-between gap-2 flex-nowrap">
+              <h2 className="fs-riders-title font-extrabold m-0">
                 Riders ({displayParticipants.length}/{lobby.maxSeats})
               </h2>
               {myParticipant && lobby.status !== 'completed' && (
                 <button
                   type="button"
                   onClick={handleToggleReady}
-                  className="text-xs font-extrabold px-3 py-1.5 rounded-xl cursor-pointer transition-colors"
+                  className="fs-riders-ready-btn font-extrabold rounded-xl cursor-pointer transition-colors shrink-0"
                   style={
                     myParticipant.isReady
                       ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
@@ -1319,34 +1148,49 @@ export function RideLobbyView({
                   isHost || rider.userId === effectiveUserId;
                 const riderReliability = getRiderReliability(rider);
                 const riderHasSelfie =
-                  Boolean(rider.hasSelfieBadge) || isProfilePhotoImage(rider.avatarUrl);
+                  Boolean(rider.hasSelfieBadge) || isPhotoVerified(rider.photoVerified);
+                const hasUnpaidFlag = Boolean(
+                  rider.unpaidFlagged || (rider.unpaidFlags ?? 0) > 0
+                );
                 return (
                   <div
                     key={rider.id}
-                    className="rounded-2xl p-3 flex items-center justify-between gap-2.5"
+                    className="rounded-2xl px-2.5 py-2.5 sm:p-3 flex items-center justify-between gap-2"
                     style={{ backgroundColor: 'var(--bg-elevated)' }}
                   >
                     <button
                       type="button"
                       onClick={() => setInspectRider(rider)}
-                      className="flex items-center gap-2.5 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer fs-focus-ring rounded-xl"
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer fs-focus-ring rounded-xl"
                       aria-label={`View ${rider.fullName}'s verified student profile`}
                     >
                       <RiderAvatar
                         fullName={rider.fullName}
-                        avatarUrl={rider.avatarUrl}
                         isHost={rider.isHost}
                         size="sm"
                       />
-                      <div className="min-w-0">
-                        <div className="text-xs font-extrabold flex items-center gap-1.5 flex-wrap">
+                      <div className="min-w-0 flex-1">
+                        <div className="fs-rider-name font-extrabold flex items-center gap-1.5 min-w-0 flex-nowrap leading-tight">
                           <span className="truncate">
                             {rider.fullName}
                             {rider.userId === effectiveUserId ? ' (You)' : ''}
                           </span>
+                          {riderHasSelfie && (
+                            <span
+                              className="w-[16px] h-[16px] rounded-[5px] inline-flex items-center justify-center shrink-0"
+                              style={{
+                                backgroundColor: 'var(--brand-soft)',
+                                color: 'var(--brand)',
+                              }}
+                              title="Selfie Verified"
+                              aria-label="Selfie Verified"
+                            >
+                              <BadgeCheck className="w-[10.5px] h-[10.5px]" strokeWidth={2.4} aria-hidden="true" />
+                            </span>
+                          )}
                           {rider.isHost && (
                             <span
-                              className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
+                              className="fs-rider-pill font-bold px-1.5 py-0.5 rounded-md shrink-0 leading-none"
                               style={{
                                 backgroundColor: 'var(--brand-soft)',
                                 color: 'var(--brand)',
@@ -1355,76 +1199,42 @@ export function RideLobbyView({
                               Booker
                             </span>
                           )}
-                          {riderHasSelfie && (
-                            <span
-                              className="inline-flex items-center gap-0.5 text-[9.5px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
-                              style={{
-                                backgroundColor: 'var(--brand-soft)',
-                                color: 'var(--brand)',
-                              }}
-                              title="Optional live selfie verified (photo kept private)"
-                            >
-                              <UserCheck className="w-2.5 h-2.5" aria-hidden="true" />
-                              Selfie ✓
-                            </span>
-                          )}
-                          {(rider.unpaidFlagged || (rider.unpaidFlags ?? 0) > 0) && (
-                            <span
-                              className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
-                              style={{
-                                backgroundColor: 'var(--danger-soft)',
-                                color: 'var(--danger)',
-                              }}
-                            >
-                              Unpaid Flag
-                            </span>
-                          )}
-                          {demoSandbox.rider && rider.userId === demoSandbox.rider.userId && (
-                            <span
-                              className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
-                              style={{
-                                backgroundColor: 'var(--amber-soft)',
-                                color: 'var(--amber)',
-                              }}
-                            >
-                              Demo
-                            </span>
-                          )}
                         </div>
                         <div
-                          className="text-[11px] font-mono-num flex items-center gap-1 flex-wrap mt-0.5"
+                          className="fs-rider-meta font-mono-num flex items-center gap-1 min-w-0 flex-nowrap mt-1 leading-none"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           <ShieldCheck
                             className="w-3 h-3 shrink-0"
-                            style={{ color: 'var(--brand)' }}
+                            style={{ color: hasUnpaidFlag ? 'var(--danger)' : 'var(--brand)' }}
                           />
-                          <span>
-                            {rider.tpNumber} · Seat #{i + 1}
-                          </span>
-                          <span
-                            className="font-sans font-bold"
-                            style={{
-                              color:
-                                riderReliability.tone === 'danger'
+                          <span className="truncate">
+                            {rider.tpNumber} · #{i + 1} ·{' '}
+                            <span
+                              className="font-sans font-bold"
+                              style={{
+                                color: hasUnpaidFlag
                                   ? 'var(--danger)'
-                                  : riderReliability.tone === 'amber'
-                                    ? 'var(--amber)'
-                                    : riderReliability.tone === 'brand'
-                                      ? 'var(--brand)'
-                                      : 'var(--text-muted)',
-                            }}
-                          >
-                            · {riderReliability.shortLabel}
+                                  : riderReliability.tone === 'danger'
+                                    ? 'var(--danger)'
+                                    : riderReliability.tone === 'amber'
+                                      ? 'var(--amber)'
+                                      : riderReliability.tone === 'brand'
+                                        ? 'var(--brand)'
+                                        : 'var(--text-muted)',
+                              }}
+                            >
+                              {hasUnpaidFlag ? 'Unpaid Flag' : riderReliability.shortLabel}
+                            </span>
                           </span>
                         </div>
                       </div>
                     </button>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {rider.isReady && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {rider.isReady && (rider.isHost || ['open', 'ready'].includes(lobby.status)) && (
                         <span
-                          className="text-[10px] font-bold px-2 py-1 rounded-lg"
+                          className="fs-rider-pill font-bold px-2 py-1 rounded-lg leading-none"
                           style={{
                             backgroundColor: 'var(--brand-soft)',
                             color: 'var(--brand)',
@@ -1442,7 +1252,7 @@ export function RideLobbyView({
                             !(rider.hasPaid && isFareScreenshotImage(rider.paymentReceiptUrl))
                           }
                           onClick={() => handleTogglePaid(rider)}
-                          className="text-[10px] font-extrabold px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 cursor-pointer disabled:cursor-default fs-focus-ring"
+                          className="fs-rider-pill font-extrabold px-2 py-1 rounded-lg border inline-flex items-center gap-1 cursor-pointer disabled:cursor-default fs-focus-ring leading-none"
                           style={
                             rider.hasPaid
                               ? {
@@ -1466,19 +1276,19 @@ export function RideLobbyView({
                           {rider.hasPaid ? (
                             isFareScreenshotImage(rider.paymentReceiptUrl) ? (
                               <>
-                                <Receipt className="w-3 h-3" aria-hidden="true" />
-                                <span>Paid · Receipt</span>
+                                <Receipt className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Receipt</span>
                               </>
                             ) : (
                               <span>Paid ✓</span>
                             )
                           ) : rider.userId === effectiveUserId ? (
                             <>
-                              <Receipt className="w-3 h-3" aria-hidden="true" />
-                              <span>Pay {formatRm(breakdown.perPersonCurrent)}</span>
+                              <Receipt className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>Pay</span>
                             </>
                           ) : (
-                            <span>Unpaid · {formatRm(breakdown.perPersonCurrent)}</span>
+                            <span>Unpaid</span>
                           )}
                         </button>
                       )}
@@ -1490,17 +1300,19 @@ export function RideLobbyView({
               {Array.from({ length: seatsLeft }).map((_, idx) => (
                 <div
                   key={`open-slot-${idx}`}
-                  className="rounded-2xl p-3 border border-dashed flex items-center justify-between text-xs"
+                  className="fs-rider-meta rounded-2xl px-3 py-2.5 border border-dashed flex items-center justify-between gap-2"
                   style={{
                     borderColor: 'var(--border-strong)',
                     color: 'var(--text-muted)',
                   }}
                 >
-                  <span>Seat #{displayParticipants.length + idx + 1} — Open for APU student</span>
+                  <span className="truncate min-w-0">
+                    Seat #{displayParticipants.length + idx + 1} · Open for APU student
+                  </span>
                   <button
                     type="button"
                     onClick={onOpenQr}
-                    className="font-bold cursor-pointer"
+                    className="font-bold cursor-pointer shrink-0 whitespace-nowrap"
                     style={{ color: 'var(--brand)' }}
                   >
                     Show QR
@@ -1589,10 +1401,10 @@ export function RideLobbyView({
             {/* Anti-Flaking & Seat Lock Micro-Reassurance */}
             {['open', 'ready'].includes(lobby.status) && (
               <div
-                className="text-[10.5px] flex items-center gap-1.5 pt-0.5"
-                style={{ color: 'var(--text-muted)' }}
+                className="fs-rider-meta flex items-start gap-1.5 pt-0.5 leading-snug"
+                style={{ color: 'var(--text-muted)', whiteSpace: 'normal' }}
               >
-                <Lock className="w-3 h-3 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                <Lock className="w-3 h-3 shrink-0 mt-0.5" style={{ color: 'var(--brand)' }} aria-hidden="true" />
                 <span>
                   Seats lock once booked · Late cancels after Ready trigger a 15-min cooldown tied to TP ID
                 </span>
@@ -1840,15 +1652,15 @@ export function RideLobbyView({
             {hostParticipant?.paymentHandle && (
               isPaymentQrImage(hostParticipant.paymentHandle) ? (
                 <div
-                  className="rounded-2xl p-3.5 border flex items-center justify-between gap-3"
+                  className="fs-pay-card rounded-2xl p-2.5 sm:p-3 border flex items-center justify-between gap-2.5"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={() => setPayQrOpen(true)}
                       aria-label={`Enlarge payment QR for ${hostParticipant.fullName}`}
-                      className="w-16 h-16 p-1 rounded-xl bg-white border shrink-0 cursor-pointer fs-focus-ring"
+                      className="w-12 h-12 p-0.5 rounded-xl bg-white border shrink-0 cursor-pointer fs-focus-ring overflow-hidden"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <img
@@ -1857,18 +1669,15 @@ export function RideLobbyView({
                         className="w-full h-full object-contain rounded-lg block"
                       />
                     </button>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="fs-pay-title font-extrabold truncate leading-tight">
+                        Pay {hostParticipant.fullName}
+                      </div>
                       <div
-                        className="text-[10px] font-bold uppercase tracking-wider"
-                        style={{ color: 'var(--text-muted)' }}
+                        className="fs-pay-sub mt-1 truncate leading-tight"
+                        style={{ color: 'var(--text-secondary)' }}
                       >
-                        Pay Booker ({hostParticipant.fullName})
-                      </div>
-                      <div className="text-xs font-extrabold mt-0.5">
-                        DuitNow / TnG Payment QR
-                      </div>
-                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                        Scan to pay{' '}
+                        DuitNow / TnG ·{' '}
                         <strong className="font-mono-num" style={{ color: 'var(--brand)' }}>
                           {formatRm(breakdown.perPersonCurrent)}
                         </strong>
@@ -1878,33 +1687,36 @@ export function RideLobbyView({
                   <button
                     type="button"
                     onClick={() => setPayQrOpen(true)}
-                    className="px-3 py-2 rounded-xl text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                    className="fs-pay-btn rounded-xl font-extrabold flex items-center gap-1 cursor-pointer shrink-0 transition-transform active:scale-[0.98]"
                     style={{
                       backgroundColor: 'var(--brand-soft)',
                       color: 'var(--brand)',
                     }}
                   >
-                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-                    Scan QR
+                    <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Scan QR</span>
                   </button>
                 </div>
               ) : (
                 <div
-                  className="rounded-2xl px-3.5 py-2.5 border flex items-center justify-between gap-2"
+                  className="fs-pay-card rounded-2xl px-3 py-2.5 border flex items-center justify-between gap-2"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                      Pay Booker ({hostParticipant.fullName})
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="fs-pay-sub font-bold uppercase tracking-wider truncate"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Pay {hostParticipant.fullName}
                     </div>
-                    <div className="text-xs font-extrabold font-mono-num truncate">
+                    <div className="fs-pay-title font-extrabold font-mono-num truncate mt-0.5">
                       {hostParticipant.paymentHandle}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => copyText('pay', hostParticipant.paymentHandle)}
-                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                    className="fs-pay-btn rounded-xl font-bold flex items-center gap-1 cursor-pointer shrink-0"
                     style={{
                       backgroundColor: 'var(--bg-elevated)',
                       color: 'var(--text-primary)',
@@ -1912,13 +1724,13 @@ export function RideLobbyView({
                   >
                     {copiedField === 'pay' ? (
                       <>
-                        <Check className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
-                        Copied
+                        <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} />
+                        <span>Copied</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy
+                        <Copy className="w-3.5 h-3.5 shrink-0" />
+                        <span>Copy</span>
                       </>
                     )}
                   </button>
@@ -1958,29 +1770,79 @@ export function RideLobbyView({
               borderColor: 'var(--border-subtle)',
             }}
           >
-            <h2 className="text-sm font-extrabold m-0 flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4" style={{ color: 'var(--brand)' }} />
-              {provider.name} Booking Handoff
-            </h2>
+            {/* Header Row */}
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold m-0 flex items-center gap-1.5 min-w-0">
+                <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                <span className="truncate">{handoffProvider.name} Booking Handoff</span>
+              </h2>
+              {isHost && ['open', 'ready'].includes(lobby.status) && coRiders.length > 0 && (
+                <span
+                  className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap"
+                  style={
+                    unreadyCoRiders.length === 0
+                      ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
+                      : { backgroundColor: 'var(--amber-soft)', color: 'var(--amber)' }
+                  }
+                >
+                  {unreadyCoRiders.length === 0
+                    ? `All ${coRiders.length}/${coRiders.length} Ready ✓`
+                    : `${coRiders.length - unreadyCoRiders.length}/${coRiders.length} Ready`}
+                </span>
+              )}
+            </div>
 
+            {/* Compact Ride App Selector (Host) */}
+            {isHost && lobby.status !== 'completed' && (
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                {RIDE_PROVIDERS.map((p) => {
+                  const active = providerInput === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setProviderInput(p.id)}
+                      className="shrink-0 py-1.5 px-2.5 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-colors fs-focus-ring"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: p.badgeBg,
+                              color: p.badgeFg,
+                              borderColor: p.accent,
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-secondary)',
+                              borderColor: 'transparent',
+                            }
+                      }
+                    >
+                      {p.shortName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Quick Launch Row */}
             <div className="grid grid-cols-2 gap-2">
               <a
                 href={bookingLink.href}
                 target={bookingLink.isExternalWeb ? '_blank' : undefined}
                 rel={bookingLink.isExternalWeb ? 'noreferrer' : undefined}
-                className="py-3 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 no-underline"
+                className="py-2.5 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 no-underline whitespace-nowrap"
                 style={{
                   backgroundColor: 'var(--brand)',
                   color: 'var(--brand-text)',
                 }}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Open {provider.name} App
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Open {handoffProvider.shortName}</span>
               </a>
               <button
                 type="button"
                 onClick={() => copyText('route', grabRouteText)}
-                className="py-3 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer"
+                className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   borderColor: 'var(--border-subtle)',
@@ -1989,48 +1851,28 @@ export function RideLobbyView({
               >
                 {copiedField === 'route' ? (
                   <>
-                    <Check className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
-                    Copied!
+                    <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} />
+                    <span>Copied!</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Route
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>Copy Route</span>
                   </>
                 )}
               </button>
             </div>
 
-            {/* Host-only booking screenshot upload, plate & status controls */}
+            {/* Host-only booking screenshot upload, fare/toll & status controls */}
             {isHost && lobby.status !== 'completed' && (
               <div
-                className="pt-3 mt-1 border-t space-y-3"
+                className="pt-3 border-t space-y-2.5"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
-                    Host Controls — Upload Booking Screenshot
-                  </div>
-                  {['open', 'ready'].includes(lobby.status) && coRiders.length > 0 && (
-                    <span
-                      className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
-                      style={
-                        unreadyCoRiders.length === 0
-                          ? { backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }
-                          : { backgroundColor: 'var(--amber-soft)', color: 'var(--amber)' }
-                      }
-                    >
-                      {unreadyCoRiders.length === 0
-                        ? `All ${coRiders.length}/${coRiders.length} Ready ✓`
-                        : `${coRiders.length - unreadyCoRiders.length}/${coRiders.length} Ready`}
-                    </span>
-                  )}
-                </div>
-
-                {/* Primary Booking Screenshot Upload (auto-reads plate, car model, app & updated fare) */}
+                {/* Primary Booking / Fare Screenshot Upload */}
                 <label
                   htmlFor={bookingProofInputId}
-                  className="fs-file-trigger w-full py-3 px-3.5 rounded-2xl border border-dashed flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
+                  className="fs-file-trigger w-full py-2.5 px-3 rounded-2xl border border-dashed flex items-center gap-2.5 cursor-pointer transition-colors"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border-strong)',
@@ -2046,219 +1888,227 @@ export function RideLobbyView({
                     className="visually-hidden"
                   />
                   {uploadingBookingProof ? (
-                    <>
+                    <div className="w-full py-1 flex items-center justify-center gap-2">
                       <Loader2
                         className="w-4 h-4 animate-spin shrink-0"
                         style={{ color: 'var(--brand)' }}
                         aria-hidden="true"
                       />
                       <span className="text-xs font-bold">
-                        Scanning plate, car model & updated fare...
+                        Scanning plate, car &amp; fare...
                       </span>
-                    </>
+                    </div>
                   ) : (
                     <>
-                      <ImagePlus
-                        className="w-4 h-4 shrink-0"
-                        style={{ color: 'var(--brand)' }}
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
                         aria-hidden="true"
-                      />
-                      <div className="text-left">
-                        <div className="text-xs font-extrabold leading-tight">
-                          Upload {provider.name} Booking / Fare Screenshot
+                      >
+                        <ImagePlus className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0 flex-1 text-left">
+                        <div className="text-xs font-extrabold leading-tight truncate">
+                          Upload Booking / Fare Screenshot
                         </div>
-                        <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          Auto-fills plate, car model & updates locked fare (&lt;10 mins)
+                        <div
+                          className="text-[11px] mt-0.5 truncate"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          Auto-fills fare, plate &amp; car · &lt;10 mins
                         </div>
                       </div>
                     </>
                   )}
                 </label>
 
-                {/* Compact verification check result when a screenshot was just scanned */}
-                {proofAnalysis && (
+                {/* Compact Locked Fare + Toll Row */}
+                <div className="grid grid-cols-2 gap-2">
                   <div
-                    className="rounded-2xl p-3 border space-y-2"
+                    className="rounded-2xl px-3 py-2 border flex items-center justify-between gap-1.5 min-w-0"
                     style={{
-                      backgroundColor: proofAnalysis.ok
-                        ? 'var(--bg-surface)'
-                        : 'color-mix(in srgb, var(--danger-soft) 28%, var(--bg-surface))',
-                      borderColor: proofAnalysis.ok
-                        ? 'color-mix(in srgb, var(--brand) 30%, transparent)'
-                        : 'color-mix(in srgb, var(--danger) 30%, transparent)',
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                    title="Locked from verified fare screenshot. Upload a new screenshot to update."
+                  >
+                    <div className="min-w-0">
+                      <div
+                        className="text-[10px] font-bold flex items-center gap-1 leading-none"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                        <span>Fare</span>
+                      </div>
+                      <div className="text-[13px] font-extrabold font-mono-num mt-1 leading-none truncate">
+                        RM {Number(fareInput || lobby.estimatedFareRm).toFixed(2)}
+                      </div>
+                    </div>
+                    <span
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
+                      style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                    >
+                      Locked
+                    </span>
+                  </div>
+
+                  <label
+                    htmlFor="fare-toll"
+                    className="rounded-2xl px-3 py-2 border flex items-center justify-between gap-2 cursor-text"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
                     }}
                   >
-                    <div
-                      className="text-xs font-extrabold flex items-center gap-1.5"
-                      style={{ color: proofAnalysis.ok ? 'var(--brand)' : 'var(--danger)' }}
-                    >
-                      {proofAnalysis.ok ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      )}
-                      <span className="truncate">{proofAnalysis.summary}</span>
-                    </div>
-                    {!proofAnalysis.ok && proofAnalysis.reason && (
-                      <p
-                        className="text-[11px] m-0 leading-snug"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        {proofAnalysis.reason}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Paste Grab / Bolt "Share My Ride" link or message */}
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="share-ride-link"
-                    className="flex items-center gap-1 text-[11px] font-bold"
-                  >
-                    <Link2 className="w-3 h-3" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-                    Paste “Share My Ride” Link (Optional)
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      id="share-ride-link"
-                      type="text"
-                      value={shareLinkInput}
-                      onChange={(e) => setShareLinkInput(e.target.value)}
-                      placeholder="Paste Grab/Bolt share text or link..."
-                      className="fs-input flex-1 text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={!shareLinkInput.trim() || sharingLiveLink}
-                      onClick={() => void handleShareLiveRideLink()}
-                      className="px-3.5 rounded-xl text-xs font-extrabold border-0 cursor-pointer shrink-0 disabled:opacity-50 fs-focus-ring"
-                      style={{
-                        backgroundColor: 'var(--brand)',
-                        color: 'var(--brand-text)',
-                      }}
-                    >
-                      {sharingLiveLink ? '...' : 'Share'}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <span className="block text-[11px] font-bold mb-1">Ride App Used</span>
-                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                    {RIDE_PROVIDERS.map((p) => {
-                      const active = providerInput === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setProviderInput(p.id)}
-                          className="shrink-0 py-1.5 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer fs-focus-ring"
-                          style={
-                            active
-                              ? {
-                                  backgroundColor: p.badgeBg,
-                                  color: p.badgeFg,
-                                  borderColor: p.accent,
-                                }
-                              : {
-                                  backgroundColor: 'var(--bg-elevated)',
-                                  color: 'var(--text-secondary)',
-                                  borderColor: 'transparent',
-                                }
-                          }
-                        >
-                          {p.shortName}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <span className="flex items-center gap-1 text-[11px] font-bold mb-1">
-                      <Lock className="w-3 h-3" style={{ color: 'var(--brand)' }} aria-hidden="true" />
-                      Verified Fare (RM)
-                    </span>
-                    <div
-                      className="fs-input font-mono-num flex items-center justify-between"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        color: 'var(--text-primary)',
-                        opacity: 0.9,
-                      }}
-                      title="Locked from verified fare screenshot. Upload a new screenshot to update."
-                    >
-                      <span className="font-bold">
-                        RM {Number(fareInput || lobby.estimatedFareRm).toFixed(2)}
-                      </span>
+                    <div className="min-w-0">
                       <span
-                        className="text-[10px] font-bold"
-                        style={{ color: 'var(--brand)' }}
+                        className="block text-[10px] font-bold leading-none"
+                        style={{ color: 'var(--text-muted)' }}
                       >
-                        Locked
+                        Toll (RM)
+                      </span>
+                      <input
+                        id="fare-toll"
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        placeholder="0.00"
+                        value={tollInput}
+                        onChange={(e) => setTollInput(e.target.value)}
+                        className="w-full bg-transparent border-0 p-0 mt-1 text-[13px] font-extrabold font-mono-num leading-none focus:outline-none"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                {/* Collapsible Car Details & Share Live Link (keeps handoff compact until needed) */}
+                <div
+                  className="rounded-2xl border overflow-hidden"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowExtraBooking((prev) => !prev)}
+                    aria-expanded={showExtraBooking}
+                    className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left bg-transparent border-0 cursor-pointer fs-focus-ring"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Car className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                      <span className="text-[11.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {plateInput || carInput
+                          ? [plateInput, carInput].filter(Boolean).join(' · ')
+                          : 'Car plate, model & tracking link'}
                       </span>
                     </div>
-                  </div>
-                  <div>
-                    <label htmlFor="fare-toll" className="block text-[11px] font-bold mb-1">
-                      Toll (RM)
-                    </label>
-                    <input
-                      id="fare-toll"
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={tollInput}
-                      onChange={(e) => setTollInput(e.target.value)}
-                      className="fs-input font-mono-num"
+                    <ChevronDown
+                      className="w-3.5 h-3.5 shrink-0 transition-transform duration-200"
+                      style={{
+                        color: 'var(--text-muted)',
+                        transform: showExtraBooking ? 'rotate(180deg)' : 'rotate(0deg)',
+                      }}
+                      aria-hidden="true"
                     />
-                  </div>
+                  </button>
+
+                  {showExtraBooking && (
+                    <div
+                      className="px-3 pb-3 pt-2 border-t space-y-2.5"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface)',
+                      }}
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label
+                            htmlFor="grab-plate"
+                            className="block text-[10.5px] font-bold mb-1"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Car Plate
+                          </label>
+                          <input
+                            id="grab-plate"
+                            type="text"
+                            placeholder="VKL 8492"
+                            value={plateInput}
+                            onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
+                            className="fs-input font-mono-num uppercase text-xs !py-2 !px-2.5"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="grab-car"
+                            className="block text-[10.5px] font-bold mb-1"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Car Model
+                          </label>
+                          <input
+                            id="grab-car"
+                            type="text"
+                            placeholder="White Bezza"
+                            value={carInput}
+                            onChange={(e) => setCarInput(e.target.value)}
+                            className="fs-input text-xs !py-2 !px-2.5"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="share-ride-link"
+                          className="flex items-center gap-1 text-[10.5px] font-bold mb-1"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <Link2 className="w-3 h-3" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+                          <span>“Share My Ride” Link (Optional)</span>
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            id="share-ride-link"
+                            type="text"
+                            value={shareLinkInput}
+                            onChange={(e) => setShareLinkInput(e.target.value)}
+                            placeholder="Paste share link..."
+                            className="fs-input flex-1 text-xs !py-2 !px-2.5"
+                          />
+                          <button
+                            type="button"
+                            disabled={!shareLinkInput.trim() || sharingLiveLink}
+                            onClick={() => void handleShareLiveRideLink()}
+                            className="px-3 rounded-xl text-xs font-extrabold border-0 cursor-pointer shrink-0 disabled:opacity-45 fs-focus-ring"
+                            style={{
+                              backgroundColor: 'var(--brand)',
+                              color: 'var(--brand-text)',
+                            }}
+                          >
+                            {sharingLiveLink ? '...' : 'Share'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label htmlFor="grab-plate" className="block text-[11px] font-bold mb-1">
-                      Car Plate No.
-                    </label>
-                    <input
-                      id="grab-plate"
-                      type="text"
-                      placeholder="Auto from screenshot"
-                      value={plateInput}
-                      onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
-                      className="fs-input font-mono-num uppercase"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="grab-car" className="block text-[11px] font-bold mb-1">
-                      Car Color & Model
-                    </label>
-                    <input
-                      id="grab-car"
-                      type="text"
-                      placeholder="Auto from screenshot"
-                      value={carInput}
-                      onChange={(e) => setCarInput(e.target.value)}
-                      className="fs-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
+                {/* Clear Hierarchy Action Footer: compact Save + prominent primary status CTA */}
+                <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
                     disabled={savingBooking}
                     onClick={() => handleSaveBookingDetails()}
-                    className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border cursor-pointer"
+                    className="py-2.5 px-4 rounded-2xl text-xs font-extrabold border cursor-pointer shrink-0 whitespace-nowrap"
                     style={{
                       backgroundColor: 'var(--bg-elevated)',
                       borderColor: 'var(--border-subtle)',
                       color: 'var(--text-primary)',
                     }}
                   >
-                    Save Details
+                    Save
                   </button>
 
                   {lobby.status === 'open' || lobby.status === 'ready' ? (
@@ -2266,20 +2116,20 @@ export function RideLobbyView({
                       type="button"
                       disabled={savingBooking}
                       onClick={() => handleSaveBookingDetails('booked')}
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer"
+                      className="flex-1 py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer whitespace-nowrap"
                       style={{
                         backgroundColor: 'var(--brand)',
                         color: 'var(--brand-text)',
                       }}
                     >
-                      Mark {getRideProvider(providerInput).name} Booked
+                      Mark {handoffProvider.shortName} Booked
                     </button>
                   ) : lobby.status === 'booked' ? (
                     <button
                       type="button"
                       disabled={savingBooking}
                       onClick={() => handleSaveBookingDetails('on_the_way')}
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer"
+                      className="flex-1 py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer whitespace-nowrap"
                       style={{
                         backgroundColor: 'var(--brand)',
                         color: 'var(--brand-text)',
@@ -2292,13 +2142,13 @@ export function RideLobbyView({
                       type="button"
                       disabled={savingBooking}
                       onClick={() => handleSaveBookingDetails('completed')}
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer"
+                      className="flex-1 py-2.5 px-3 rounded-2xl text-xs font-extrabold cursor-pointer whitespace-nowrap"
                       style={{
                         backgroundColor: 'var(--brand)',
                         color: 'var(--brand-text)',
                       }}
                     >
-                      Arrived & Complete
+                      Arrived &amp; Complete
                     </button>
                   )}
                 </div>
@@ -2540,11 +2390,7 @@ export function RideLobbyView({
             <form onSubmit={handleSendChat} className="flex items-center gap-2 pb-1">
               <input
                 type="text"
-                placeholder={
-                  asDemoRider && demoSandbox.rider
-                    ? `Message as ${demoSandbox.rider.fullName.split(' ')[0]} (Demo)...`
-                    : 'Message your Grab group...'
-                }
+                placeholder={`Message your ${provider.name} group...`}
                 value={chatText}
                 onChange={(e) => setChatText(e.target.value)}
                 aria-label="Chat message"
@@ -2616,7 +2462,6 @@ export function RideLobbyView({
                 type="button"
                 onClick={() => {
                   setPayQrOpen(false);
-                  setReceiptAnalysis(null);
                   setReceiptTargetRider(myParticipant);
                 }}
                 className="w-full py-3 px-4 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
@@ -2639,13 +2484,17 @@ export function RideLobbyView({
       )}
 
       {/* Verified Rider Profile & Host Controls Modal (Phone Kept Private) */}
-      {inspectRider && (
-        <ModalDialog
-          open={Boolean(inspectRider)}
-          onClose={() => setInspectRider(null)}
-          title={inspectRider.fullName}
-          subtitle={`${inspectRider.tpNumber} · ${inspectRider.isHost ? 'Ride Booker / Host' : 'Verified APU Co-Rider'}`}
-        >
+      <ModalDialog
+        open={Boolean(inspectRider)}
+        onClose={() => setInspectRider(null)}
+        title={inspectRider?.fullName ?? ''}
+        subtitle={
+          inspectRider
+            ? `${inspectRider.tpNumber} · ${inspectRider.isHost ? 'Ride Booker / Host' : 'Verified APU Co-Rider'}`
+            : undefined
+        }
+      >
+        {inspectRider && (
           <div className="flex flex-col items-center gap-4 text-center">
             <RiderAvatar
               fullName={inspectRider.fullName}
@@ -2663,7 +2512,7 @@ export function RideLobbyView({
                 Verified {inspectRider.tpNumber}
               </span>
               {(Boolean(inspectRider.hasSelfieBadge) ||
-                isProfilePhotoImage(inspectRider.avatarUrl)) && (
+                isPhotoVerified(inspectRider.photoVerified)) && (
                 <span
                   className="inline-flex items-center gap-1 text-xs font-bold px-3 py-1 rounded-full"
                   style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
@@ -2767,21 +2616,23 @@ export function RideLobbyView({
 
             {inspectRider.userId !== effectiveUserId && (
               <div className="w-full space-y-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInspectRider(null);
-                    setActiveTab('chat');
-                  }}
-                  className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
-                  style={{
-                    backgroundColor: 'var(--brand)',
-                    color: 'var(--brand-text)',
-                  }}
-                >
-                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                  Message in Lobby Chat
-                </button>
+                {!isRideEnded && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectRider(null);
+                      setActiveTab('chat');
+                    }}
+                    className="w-full py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
+                    style={{
+                      backgroundColor: 'var(--brand)',
+                      color: 'var(--brand-text)',
+                    }}
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    Message in Lobby Chat
+                  </button>
+                )}
 
                 {/* Host anti-flaking action: remove unresponsive rider before booking */}
                 {isHost &&
@@ -2847,8 +2698,8 @@ export function RideLobbyView({
               </div>
             )}
           </div>
-        </ModalDialog>
-      )}
+        )}
+      </ModalDialog>
 
       {/* Full-Size Fare Screenshot Lightbox */}
       {isFareScreenshotImage(lobby.fareScreenshotUrl) && (
@@ -2894,18 +2745,17 @@ export function RideLobbyView({
       )}
 
       {/* Required Payment Receipt Upload Modal */}
-      {receiptTargetRider && (
-        <ModalDialog
-          open={Boolean(receiptTargetRider)}
-          onClose={() => {
-            if (!uploadingReceipt) {
-              setReceiptTargetRider(null);
-              setReceiptAnalysis(null);
-            }
-          }}
-          title="Upload Payment Receipt"
-          subtitle={`Confirm ${formatRm(breakdown.perPersonCurrent)} transfer to ${hostParticipant?.fullName ?? 'Ride Booker'}`}
-        >
+      <ModalDialog
+        open={Boolean(receiptTargetRider)}
+        onClose={() => {
+          if (!uploadingReceipt) {
+            setReceiptTargetRider(null);
+          }
+        }}
+        title="Upload Payment Receipt"
+        subtitle={`Confirm ${formatRm(breakdown.perPersonCurrent)} transfer to ${hostParticipant?.fullName ?? 'Ride Booker'}`}
+      >
+        {receiptTargetRider && (
           <div className="space-y-4">
             <div
               className="rounded-2xl p-3.5 border flex items-center justify-between gap-2"
@@ -2950,43 +2800,6 @@ export function RideLobbyView({
               </div>
             ) : (
               <>
-                {receiptAnalysis && !receiptAnalysis.ok && (
-                  <div
-                    className="rounded-2xl p-3.5 border space-y-3"
-                    style={{
-                      backgroundColor:
-                        'color-mix(in srgb, var(--danger-soft) 28%, var(--bg-surface))',
-                      borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                    }}
-                  >
-                    <div className="flex items-center gap-3">
-                      {receiptAnalysis.previewUrl && (
-                        <img
-                          src={receiptAnalysis.previewUrl}
-                          alt="Uploaded payment receipt preview"
-                          className="w-11 h-14 object-cover rounded-xl border shrink-0 block"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div
-                          className="text-[13px] font-extrabold flex items-center gap-1.5"
-                          style={{ color: 'var(--danger)' }}
-                        >
-                          <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span>{receiptAnalysis.summary}</span>
-                        </div>
-                        <p
-                          className="text-[11px] mt-1 m-0 leading-snug"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          {receiptAnalysis.reason}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 <label
                   htmlFor={receiptInputId}
                   className="fs-file-trigger w-full py-4 px-4 rounded-2xl border border-dashed flex flex-col items-center justify-center gap-2 text-center cursor-pointer"
@@ -3012,9 +2825,7 @@ export function RideLobbyView({
                   </div>
                   <div>
                     <div className="text-xs font-extrabold">
-                      {receiptAnalysis && !receiptAnalysis.ok
-                        ? 'Upload a Valid Payment Receipt'
-                        : 'Upload DuitNow / TnG / Bank Receipt *'}
+                      Upload DuitNow / TnG / Bank Receipt *
                     </div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                       Screenshot must show RM {breakdown.perPersonCurrent.toFixed(2)} transfer success
@@ -3044,17 +2855,17 @@ export function RideLobbyView({
               </>
             )}
           </div>
-        </ModalDialog>
-      )}
+        )}
+      </ModalDialog>
 
       {/* Payment Receipt Proof Lightbox Viewer */}
-      {viewReceiptRider && isFareScreenshotImage(viewReceiptRider.paymentReceiptUrl) && (
-        <ModalDialog
-          open={Boolean(viewReceiptRider)}
-          onClose={() => setViewReceiptRider(null)}
-          title={`${viewReceiptRider.fullName}’s Receipt`}
-          subtitle={`Verified payment proof · ${formatRm(breakdown.perPersonCurrent)} share`}
-        >
+      <ModalDialog
+        open={Boolean(viewReceiptRider && isFareScreenshotImage(viewReceiptRider.paymentReceiptUrl))}
+        onClose={() => setViewReceiptRider(null)}
+        title={viewReceiptRider ? `${viewReceiptRider.fullName}’s Receipt` : ''}
+        subtitle={`Verified payment proof · ${formatRm(breakdown.perPersonCurrent)} share`}
+      >
+        {viewReceiptRider && isFareScreenshotImage(viewReceiptRider.paymentReceiptUrl) && (
           <div className="flex flex-col items-center gap-3">
             <img
               src={viewReceiptRider.paymentReceiptUrl}
@@ -3079,8 +2890,8 @@ export function RideLobbyView({
               </button>
             )}
           </div>
-        </ModalDialog>
-      )}
+        )}
+      </ModalDialog>
     </div>
   );
 }

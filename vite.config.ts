@@ -1,10 +1,45 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+function localVercelApiPlugin(): Plugin {
+  return {
+    name: 'fairshare-local-api',
+    configureServer(server) {
+      const env = loadEnv(server.config.mode, server.config.root, '');
+      for (const [k, v] of Object.entries(env)) {
+        if (process.env[k] === undefined) {
+          process.env[k] = v;
+        }
+      }
+
+      server.middlewares.use(async (req, res, next) => {
+        const pathname = (req.url || '').split('?')[0];
+        if (pathname !== '/api/rides' && pathname !== '/api/media') {
+          return next();
+        }
+        try {
+          const modPath = pathname === '/api/rides' ? '/api/rides.ts' : '/api/media.ts';
+          const mod = await server.ssrLoadModule(modPath);
+          await mod.default(req, res);
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : 'Local API handler error',
+            })
+          );
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
+    localVercelApiPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
@@ -19,6 +54,7 @@ export default defineConfig({
       ],
       workbox: {
         importScripts: ['/sw-notifications.js'],
+        navigateFallbackDenylist: [/^\/api\//, /^\/_vercel\//],
       },
       manifest: {
         name: 'FairShare',
@@ -57,5 +93,12 @@ export default defineConfig({
   ],
   build: {
     target: 'esnext',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          maplibre: ['maplibre-gl'],
+        },
+      },
+    },
   },
 });

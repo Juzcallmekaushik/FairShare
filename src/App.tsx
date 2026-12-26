@@ -5,6 +5,7 @@ import { BrandMark } from './components/BrandMark';
 import { CreateRideModal } from './components/CreateRideModal';
 import { ExtendRideModal } from './components/ExtendRideModal';
 import { HomePage } from './components/HomePage';
+import { InAppNotificationHost } from './components/InAppNotificationHost';
 import { JoinCodeModal } from './components/JoinCodeModal';
 import { MyRidesView } from './components/MyRidesView';
 import { OnboardingView } from './components/OnboardingView';
@@ -15,6 +16,7 @@ import { RiderAvatar } from './components/RiderAvatar';
 import { StopFeedView } from './components/StopFeedView';
 import { useIsMobileDevice } from './hooks/useIsMobileDevice';
 import { dataService } from './lib/dataService';
+import { notifyInApp } from './lib/inAppNotification';
 import {
   buildLobbyActivitySignature,
   evaluateLobbyInactivity,
@@ -167,7 +169,6 @@ export function App() {
   const [extendBusy, setExtendBusy] = useState(false);
   const lobbySignaturesRef = useRef<Record<string, string>>({});
   const autoCancellingIdsRef = useRef<Set<string>>(new Set());
-  const [toast, setToast] = useState<string | null>(null);
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('join')?.trim().toUpperCase() || null;
@@ -337,10 +338,7 @@ export function App() {
   }, [isLoginRoute, isOnboardingRoute, isAppRoute]);
 
   const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    notifyInApp({ tone: 'info', title: msg });
   }, []);
 
   // Redirect guards & ?join=CODE deep link routing
@@ -443,8 +441,11 @@ export function App() {
       setFareQuotes(nextQuotes);
 
       if (currentLobbyId) {
+        const matchedLobby = nextLobbies.find((l) => l.id === currentLobbyId);
+        const isEnded =
+          matchedLobby?.status === 'completed' || matchedLobby?.status === 'cancelled';
         const [msgs, media] = await Promise.all([
-          dataService.fetchMessages(currentLobbyId),
+          isEnded ? Promise.resolve([]) : dataService.fetchMessages(currentLobbyId),
           dataService.fetchLobbyMedia(currentLobbyId),
         ]);
         setActiveMessages(msgs);
@@ -479,7 +480,15 @@ export function App() {
     };
   }, [userId, refreshData]);
 
-  // Fetch messages & heavy media (screenshot, host QR, receipts) ONLY for the single opened lobby
+  const activeLobbyStatus = useMemo(
+    () => lobbies.find((l) => l.id === activeLobbyId)?.status ?? null,
+    [lobbies, activeLobbyId]
+  );
+  const isActiveLobbyEnded =
+    activeLobbyStatus === 'completed' || activeLobbyStatus === 'cancelled';
+
+  // Fetch messages & heavy media (screenshot, host QR, receipts) ONLY for the single opened lobby;
+  // skip chat fetch & Realtime subscription once a ride is completed or cancelled.
   useEffect(() => {
     if (!userId || !activeLobbyId) {
       setActiveMessages([]);
@@ -488,7 +497,7 @@ export function App() {
     }
     let cancelled = false;
     Promise.all([
-      dataService.fetchMessages(activeLobbyId),
+      isActiveLobbyEnded ? Promise.resolve([]) : dataService.fetchMessages(activeLobbyId),
       dataService.fetchLobbyMedia(activeLobbyId),
     ])
       .then(([msgs, media]) => {
@@ -497,10 +506,33 @@ export function App() {
         setActiveLobbyMedia({ lobbyId: activeLobbyId, ...media });
       })
       .catch(() => {});
+
+    if (isActiveLobbyEnded) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let chatDebounce: number | null = null;
+    const unsubscribeChat = dataService.subscribeLobbyMessages(activeLobbyId, () => {
+      if (chatDebounce !== null) window.clearTimeout(chatDebounce);
+      chatDebounce = window.setTimeout(() => {
+        chatDebounce = null;
+        dataService
+          .fetchMessages(activeLobbyId)
+          .then((msgs) => {
+            if (!cancelled) setActiveMessages(msgs);
+          })
+          .catch(() => {});
+      }, 200);
+    });
+
     return () => {
       cancelled = true;
+      if (chatDebounce !== null) window.clearTimeout(chatDebounce);
+      unsubscribeChat();
     };
-  }, [userId, activeLobbyId]);
+  }, [userId, activeLobbyId, isActiveLobbyEnded]);
 
   const activeLobby = useMemo(() => {
     const base = lobbies.find((l) => l.id === activeLobbyId) ?? null;
@@ -1148,19 +1180,7 @@ export function App() {
     navigate('/');
   };
 
-  const globalToast = toast ? (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(calc(100vw-2rem),390px)] px-4 py-3 rounded-2xl text-xs font-extrabold shadow-xl text-center"
-      style={{
-        backgroundColor: 'var(--text-primary)',
-        color: 'var(--bg-surface)',
-      }}
-    >
-      {toast}
-    </div>
-  ) : null;
+  const globalToast = <InAppNotificationHost />;
 
   // On laptop/desktop always show the main homepage only; on mobile show homepage at `/`
   if (!isMobile || (isHomeRoute && !pendingJoinCode)) {

@@ -28,9 +28,8 @@ import {
   formatMalaysiaPhone,
   getOnboardingStatus,
   isPaymentQrImage,
-  isProfilePhotoImage,
+  isPhotoVerified,
   isValidMalaysiaPhone,
-  LIVE_SELFIE_VERIFIED_TOKEN,
 } from '../lib/utils';
 import { useFormAriaSync } from '../hooks/useFormAriaSync';
 import { BrandMark } from './BrandMark';
@@ -67,9 +66,9 @@ export function OnboardingView({
 }: OnboardingViewProps) {
   const [step, setStep] = useState<StepKey>(() => getInitialStep(profile));
 
-  // Step 1: One-time live selfie check (stores only "live-verified" in DB, never the image)
-  const [avatarUrl, setAvatarUrl] = useState<string>(
-    isProfilePhotoImage(profile.avatarUrl) ? LIVE_SELFIE_VERIFIED_TOKEN : ''
+  // Step 1: One-time live selfie check (stores only photo_verified = true in DB, never the image)
+  const [photoVerified, setPhotoVerified] = useState<boolean>(
+    isPhotoVerified(profile.photoVerified)
   );
   const [cameraOpen, setCameraOpen] = useState(false);
 
@@ -102,11 +101,11 @@ export function OnboardingView({
 
   const stepIndex = STEP_META.findIndex((s) => s.key === step);
   const hasAnyExistingProgress =
-    isProfilePhotoImage(profile.avatarUrl) ||
+    isPhotoVerified(profile.photoVerified) ||
     isPaymentQrImage(profile.paymentHandle) ||
     isValidMalaysiaPhone(profile.phoneNumber);
 
-  const hasVerifiedFace = isProfilePhotoImage(avatarUrl);
+  const hasVerifiedFace = photoVerified;
   const hasVerifiedQr =
     isPaymentQrImage(qrDataUrl) && (!qrAnalysis || qrAnalysis.ok);
 
@@ -119,12 +118,12 @@ export function OnboardingView({
   const handleLiveSelfieCaptured = async (_result: LiveSelfieResult) => {
     setError(null);
     setCameraOpen(false);
-    setAvatarUrl(LIVE_SELFIE_VERIFIED_TOKEN);
-    // Persist the one-time "live-verified" status immediately (never store the photo itself)
+    setPhotoVerified(true);
+    // Persist the one-time photo_verified = true flag immediately (never store the photo itself)
     setSaving(true);
     try {
       const updated = await dataService.updateProfile(profile.id, {
-        avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
+        photoVerified: true,
       });
       onProfileUpdated(updated);
     } catch (err) {
@@ -142,9 +141,9 @@ export function OnboardingView({
     setError(null);
     setSaving(true);
     try {
-      if (!isProfilePhotoImage(profile.avatarUrl)) {
+      if (!isPhotoVerified(profile.photoVerified)) {
         const updated = await dataService.updateProfile(profile.id, {
-          avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
+          photoVerified: true,
         });
         onProfileUpdated(updated);
       }
@@ -238,7 +237,7 @@ export function OnboardingView({
     setSaving(true);
     try {
       const updated = await dataService.updateProfile(profile.id, {
-        avatarUrl: LIVE_SELFIE_VERIFIED_TOKEN,
+        photoVerified: true,
         paymentHandle: qrDataUrl,
         phoneNumber: formatMalaysiaPhone(phoneNumber),
       });

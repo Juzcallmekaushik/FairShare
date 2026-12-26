@@ -24,6 +24,8 @@ export interface DetectedFareOption {
   amount: number;
   label: string;
   isSixSeater: boolean;
+  /** Internal match confidence (3 = explicit standard/6-seater tier, 2 = standard subtitle, 1 = generic RM fare) */
+  priority?: number;
 }
 
 export interface FareAnalysisResult {
@@ -107,7 +109,22 @@ const RIDE_UI_SIGNALS: RegExp[] = [
 ];
 
 const EXCLUDED_TIER_PATTERN =
-  /standard\s*plus|grabcar\s*(?:plus|premium|exec)|\bplus\b|\bcomfort\b|\bpremium\b|\bexec(?:utive)?\b|\bluxe?\b|\bpriority\b|\burgent\b/i;
+  /standard\s*plus|grab(?:car)?\s*(?:plus|premium|exec|saver|pet|family)|justgrab\s*saver|standard\s*saver|bolt\s*saver|airasia\s*saver|grabshare|shared\s*ride|carpool|grabtaxi|metered\s*taxi|\bsav(?:er|ar|or|et)\b|\b5aver\b|\bsover\b|\bplus\b|\bcomfort\b|\bpremium\b|\bexec(?:utive)?\b|\bluxe?\b|\bpriority\b|\burgent\b|\bpet\b|\bfamily\b|\badvance\b|\bscheduled?\b/i;
+
+const EXCLUDED_SUBTITLE_PATTERN =
+  /longer\s*wait|wait\s*(?:a\s*)?(?:bit\s*)?longer|slightly\s*longer|slower\s*pickup|cheaper\s*fare|lower\s*fare|save\s*more|extra\s*wait|shared\s*with\s*other|carpool/i;
+
+const NON_FARE_LINE_PATTERN =
+  /offers|wallet|balance|grabcoins|cashback|voucher|grabunlimited|save\s+(?:up\s+to\s+)?(?:rm|myr)|discount|promo\s*code|subscription|off\s+your/i;
+
+const TIER_HEADER_PATTERN =
+  /\b(?:standard(?:\s*plus|\s*saver|\s*6[\s-]*seater)?|justgrab(?:\s*saver)?|grabcar(?:\s*(?:plus|premium|exec|saver))?|grabshare|grabtaxi|sav(?:er|ar|or|et)|5aver|sover|6[\s-]*seater|6\s*seats?|compact\s*mpv|bolt(?:\s*(?:saver|comfort|xl|priority))?|\bxl\b|xtra|anyride|economy|comfort|premium|priority|exec(?:utive)?|luxe?|urgent|metered\s*taxi)\b/i;
+
+const EXPLICIT_STANDARD_4_PATTERN =
+  /\b(?:standard(?!\s*(?:plus|saver|6))|justgrab(?!\s*saver)|anyride|compact(?!\s*mpv))\b/i;
+
+const STANDARD_4_SUBTITLE_PATTERN =
+  /nearest\s*car|car\s*or\s*taxi|4\s*seats?|4[\s-]*seater|up\s*to\s*4|book\s+standard|select\s+bolt/i;
 
 function cleanTierLabel(
   rawLine: string,
@@ -178,30 +195,52 @@ export function parseFareScreenshotText(
   }
 
   // Extract Malaysian RM / MYR fares line-by-line (filtering realistic ride range RM 4..180)
+  // Collect scored candidates per seat class so explicit Standard / 6-Seater tiers always beat
+  // unlabeled or lower-confidence fares, while Saver / Plus / Comfort / Priority are strictly excluded.
   const seenAmounts = new Set<string>();
-  const fareOptions: DetectedFareOption[] = [];
+  const bestBySeatClass: {
+    four?: DetectedFareOption & { priority: number };
+    six?: DetectedFareOption & { priority: number };
+  } = {};
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const nextLine = lines[i + 1] ?? '';
 
-    // Collect up to 3 preceding lines belonging to this same fare card (stopping at any earlier RM/MYR price)
-    const cardHeaderLines: string[] = [];
-    for (let back = 1; back <= 3 && i - back >= 0; back++) {
-      const earlier = lines[i - back];
-      if (/\b(?:RM|MYR)\s*\d/i.test(earlier)) break;
-      cardHeaderLines.unshift(earlier);
-    }
-    const cardText = `${cardHeaderLines.join(' ')} ${line}`;
-    const context = `${cardText} ${nextLine}`;
-
-    // Skip obvious non-fare promo/wallet lines (e.g. "RM0.44 Offers", "balance", "cashback")
-    if (/offers|wallet|balance|grabcoins|cashback|voucher/i.test(line)) {
+    // Skip obvious non-fare promo/wallet/savings banner lines (e.g. "RM0.44 Offers", "Save RM 5.00")
+    if (NON_FARE_LINE_PATTERN.test(line)) {
       continue;
     }
 
-    // Skip upgraded/premium/urgent tiers (Standard Plus, Comfort, Premium, Urgent, etc.)
-    if (EXCLUDED_TIER_PATTERN.test(cardText)) {
+    // Build card header text without bleeding into the previous card's subtitle:
+    // - If the current line already names a ride tier, use it directly.
+    // - Otherwise look back up to 2 lines, stopping at any earlier RM price or once a tier header is found.
+    const cardHeaderLines: string[] = [];
+    if (!TIER_HEADER_PATTERN.test(line)) {
+      for (let back = 1; back <= 2 && i - back >= 0; back++) {
+        const earlier = lines[i - back];
+        if (/\b(?:RM|MYR)\s*\d/i.test(earlier)) break;
+        if (NON_FARE_LINE_PATTERN.test(earlier)) break;
+        cardHeaderLines.unshift(earlier);
+        if (TIER_HEADER_PATTERN.test(earlier)) break;
+      }
+    }
+    const cardText = `${cardHeaderLines.join(' ')} ${line}`.trim();
+
+    // Only treat nextLine as this card's subtitle if it doesn't start a new tier or price
+    const hasOwnSubtitle =
+      Boolean(nextLine) &&
+      !/\b(?:RM|MYR)\s*\d/i.test(nextLine) &&
+      !TIER_HEADER_PATTERN.test(nextLine);
+    const cardSubtitle = hasOwnSubtitle ? nextLine : '';
+    const context = `${cardText} ${cardSubtitle}`.trim();
+
+    // Strictly exclude Saver, Standard Plus, Comfort, Premium, Priority, GrabShare, Taxi, etc.
+    if (
+      EXCLUDED_TIER_PATTERN.test(cardText) ||
+      EXCLUDED_SUBTITLE_PATTERN.test(cardText) ||
+      EXCLUDED_SUBTITLE_PATTERN.test(cardSubtitle)
+    ) {
       continue;
     }
 
@@ -227,18 +266,41 @@ export function parseFareScreenshotText(
           context
         );
 
-      // Keep at most one standard 4-seater option and one 6-seater / XL / Xtra / Compact MPV option per provider
-      if (fareOptions.some((o) => o.isSixSeater === isSixSeater)) {
-        continue;
+      let priority = 1;
+      if (isSixSeater) {
+        priority = /6\s*seater|6-seater|6\s*seats?|compact\s*mpv|\bxl\b|\bxtra\b/i.test(cardText)
+          ? 3
+          : 2;
+      } else if (
+        EXPLICIT_STANDARD_4_PATTERN.test(cardText) ||
+        (detectedProvider === 'bolt' && /\bbolt\b/i.test(cardText)) ||
+        (detectedProvider === 'maxim' && /\beconomy\b/i.test(cardText)) ||
+        (detectedProvider === 'indrive' && /\b(?:ride|mini|city)\b/i.test(cardText))
+      ) {
+        priority = 3;
+      } else if (STANDARD_4_SUBTITLE_PATTERN.test(context)) {
+        priority = 2;
       }
 
-      fareOptions.push({
+      const candidate: DetectedFareOption & { priority: number } = {
         amount: rounded,
         label: cleanTierLabel(cardText, isSixSeater, detectedProvider),
         isSixSeater,
-      });
+        priority,
+      };
+
+      const slot = isSixSeater ? 'six' : 'four';
+      const existing = bestBySeatClass[slot];
+      if (!existing || candidate.priority > existing.priority) {
+        bestBySeatClass[slot] = candidate;
+      }
     }
   }
+
+  const fareOptions: DetectedFareOption[] = [
+    ...(bestBySeatClass.four ? [bestBySeatClass.four] : []),
+    ...(bestBySeatClass.six ? [bestBySeatClass.six] : []),
+  ];
 
   const isRideScreen = Boolean(
     (detectedProvider && signalHits >= 1) || signalHits >= 2
@@ -295,13 +357,35 @@ export function mergeFareParses(
   const detectedProvider = cropped.detectedProvider ?? full.detectedProvider;
   const isRideScreen = full.isRideScreen || cropped.isRideScreen;
 
-  // Prefer the cleaner bottom-panel fares, filling any missing seat class from the full pass
-  const mergedOptions: DetectedFareOption[] = [...cropped.fareOptions];
-  for (const opt of full.fareOptions) {
-    if (!mergedOptions.some((o) => o.isSixSeater === opt.isSixSeater)) {
-      mergedOptions.push(opt);
-    }
-  }
+  // Compare full vs cropped per seat class: always prefer higher tier-match priority
+  // (so a zoomed bottom crop that slices off "Standard" can never overwrite full's explicit Standard fare).
+  const pickBetter = (
+    fullOpt?: DetectedFareOption,
+    cropOpt?: DetectedFareOption
+  ): DetectedFareOption | undefined => {
+    if (!fullOpt) return cropOpt;
+    if (!cropOpt) return fullOpt;
+    const fullPrio = fullOpt.priority ?? 1;
+    const cropPrio = cropOpt.priority ?? 1;
+    if (fullPrio > cropPrio) return fullOpt;
+    if (cropPrio > fullPrio) return cropOpt;
+    // Equal confidence: keep full-pass order when full already saw an explicit Standard/6-seater tier,
+    // otherwise prefer the 2× zoomed bottom crop for sharper digit OCR.
+    return fullPrio >= 3 ? fullOpt : cropOpt;
+  };
+
+  const mergedFour = pickBetter(
+    full.fareOptions.find((o) => !o.isSixSeater),
+    cropped.fareOptions.find((o) => !o.isSixSeater)
+  );
+  const mergedSix = pickBetter(
+    full.fareOptions.find((o) => o.isSixSeater),
+    cropped.fareOptions.find((o) => o.isSixSeater)
+  );
+  const mergedOptions: DetectedFareOption[] = [
+    ...(mergedFour ? [mergedFour] : []),
+    ...(mergedSix ? [mergedSix] : []),
+  ];
 
   // Re-normalize labels with the combined detected provider
   const labeledOptions = mergedOptions
@@ -796,7 +880,7 @@ export async function analyzeFareScreenshot(
     parsed.fareOptions.some((o) => o.isSixSeater);
 
   if (!hasBothTiers) {
-    const croppedPanel = await cropBottomPanelForOcr(compressed, 0.55);
+    const croppedPanel = await cropBottomPanelForOcr(compressed, 0.42);
     if (croppedPanel) {
       const { data: cropData } = await worker.recognize(croppedPanel);
       const cropParsed = parseFareScreenshotText(cropData?.text ?? '', preferredVehicle);
@@ -1103,7 +1187,7 @@ export async function analyzeBookingScreenshot(
 
   let combinedText = fullOcrText;
   if (!hasBothTiers) {
-    const croppedPanel = await cropBottomPanelForOcr(compressed, 0.55);
+    const croppedPanel = await cropBottomPanelForOcr(compressed, 0.42);
     if (croppedPanel) {
       const { data: cropData } = await worker.recognize(croppedPanel);
       const cropText = cropData?.text ?? '';

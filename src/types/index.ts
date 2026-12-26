@@ -24,7 +24,7 @@ export interface StudentProfile {
   fullName: string;
   tpNumber: string;
   gender: Gender;
-  avatarUrl: string;
+  photoVerified: boolean;
   phoneNumber: string;
   paymentHandle: string;
   ridesCompleted: number;
@@ -58,7 +58,7 @@ export interface RideParticipant {
   fullName: string;
   tpNumber: string;
   gender: Gender;
-  avatarUrl: string;
+  photoVerified: boolean;
   phoneNumber: string;
   paymentHandle: string;
   isHost: boolean;

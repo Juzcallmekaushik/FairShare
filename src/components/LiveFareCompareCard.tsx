@@ -2,12 +2,10 @@ import { useId, useMemo, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   Check,
-  CheckCircle2,
   ChevronDown,
   ExternalLink,
   Loader2,
   TrendingDown,
-  XCircle,
 } from 'lucide-react';
 import {
   RIDE_PROVIDERS,
@@ -16,7 +14,8 @@ import {
   type RideProviderMeta,
 } from '../data/providers';
 import { getStopById } from '../data/stops';
-import { analyzeFareScreenshot, type FareAnalysisResult } from '../lib/fareVerification';
+import { analyzeFareScreenshot } from '../lib/fareVerification';
+import { notifyInApp } from '../lib/inAppNotification';
 import { formatRm, getRouteEndpoints } from '../lib/utils';
 import { ModalDialog } from './ModalDialog';
 import type {
@@ -44,11 +43,33 @@ interface LiveFareCompareCardProps {
 
 const LIVE_WINDOW_MS = 30 * 60_000; // 30 mins counts as "Live"
 
+// Typical Klang Valley / Bukit Jalil relative pricing vs. Grab baseline when no live quote exists yet
+const PROVIDER_ESTIMATE_MULTIPLIER: Record<RideProvider, number> = {
+  grab: 1.0,
+  airasia: 0.92,
+  bolt: 0.9,
+  maxim: 0.87,
+  indrive: 0.84,
+};
+
+function estimateProviderFareRm(
+  stopMin: number,
+  stopMax: number,
+  providerId: RideProvider,
+  vehicleType: VehicleType
+): number {
+  const base4 = (stopMin + stopMax) / 2;
+  const vehicleBase = vehicleType === 'grab_6' ? Math.max(base4 + 5, base4 * 1.38) : base4;
+  const raw = vehicleBase * (PROVIDER_ESTIMATE_MULTIPLIER[providerId] ?? 1);
+  // Round to nearest RM 0.50 (minimum RM 5.00)
+  return Math.max(5, Math.round(raw * 2) / 2);
+}
+
 interface ProviderQuoteSummary {
   provider: RideProviderMeta;
-  mode: 'live' | 'avg' | 'empty';
-  fareRm: number | null;
-  perPaxRm: number | null;
+  mode: 'live' | 'avg' | 'est';
+  fareRm: number;
+  perPaxRm: number;
   updatedAt?: string;
   sampleCount: number;
 }
@@ -65,7 +86,6 @@ export function LiveFareCompareCard({
   const [expanded, setExpanded] = useState(false);
   const [spotModalOpen, setSpotModalOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [analysis, setAnalysis] = useState<FareAnalysisResult | null>(null);
   const [copiedProvider, setCopiedProvider] = useState<RideProvider | null>(null);
   const fileInputId = useId();
 
@@ -148,30 +168,47 @@ export function LiveFareCompareCard({
         };
       }
 
+      const estFare = estimateProviderFareRm(
+        stop.typicalFareMin,
+        stop.typicalFareMax,
+        provider.id,
+        vehicleType
+      );
       return {
         provider,
-        mode: 'empty',
-        fareRm: null,
-        perPaxRm: null,
+        mode: 'est',
+        fareRm: estFare,
+        perPaxRm: estFare / seatDivisor,
         sampleCount: 0,
       };
     });
-  }, [fareQuotes, lobbies, stopId, direction, vehicleType, clockTick, seatDivisor]);
+  }, [
+    fareQuotes,
+    lobbies,
+    stopId,
+    direction,
+    vehicleType,
+    clockTick,
+    seatDivisor,
+    stop.typicalFareMin,
+    stop.typicalFareMax,
+  ]);
 
   const liveCount = providerSummaries.filter((s) => s.mode === 'live').length;
 
-  // Identify the cheapest live provider (or cheapest historical average if >= 2 averages exist)
+  // Identify the cheapest live provider, else cheapest historical avg, else cheapest estimate
   const cheapestProviderId = useMemo<RideProvider | null>(() => {
-    const liveCandidates = providerSummaries.filter(
-      (s) => s.mode === 'live' && s.fareRm !== null
-    );
+    const liveCandidates = providerSummaries.filter((s) => s.mode === 'live');
+    const avgCandidates = providerSummaries.filter((s) => s.mode === 'avg');
     const pool =
       liveCandidates.length > 0
         ? liveCandidates
-        : providerSummaries.filter((s) => s.mode === 'avg' && s.fareRm !== null);
+        : avgCandidates.length > 0
+          ? avgCandidates
+          : providerSummaries;
 
     if (pool.length === 0) return null;
-    const sorted = [...pool].sort((a, b) => (a.fareRm ?? Infinity) - (b.fareRm ?? Infinity));
+    const sorted = [...pool].sort((a, b) => a.fareRm - b.fareRm);
     return sorted[0].provider.id;
   }, [providerSummaries]);
 
@@ -190,10 +227,8 @@ export function LiveFareCompareCard({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
-    setAnalysis(null);
     try {
       const result = await analyzeFareScreenshot(file, vehicleType);
-      setAnalysis(result);
       if (result.ok && result.detectedFareRm !== undefined) {
         const provider = result.detectedProvider ?? 'grab';
         await onSpotFare({
@@ -203,11 +238,26 @@ export function LiveFareCompareCard({
           vehicleType,
           fareRm: result.detectedFareRm,
         });
-        window.setTimeout(() => {
-          setSpotModalOpen(false);
-          setAnalysis(null);
-        }, 900);
+        notifyInApp({
+          tone: 'success',
+          title: `Posted ${getRideProvider(provider).name}: ${formatRm(result.detectedFareRm)}`,
+        });
+        setSpotModalOpen(false);
+      } else {
+        notifyInApp({
+          tone: 'error',
+          title: result.summary || 'Screenshot rejected',
+          message:
+            result.reason ||
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.',
+        });
       }
+    } catch (err) {
+      notifyInApp({
+        tone: 'error',
+        title: 'Could not verify fare screenshot',
+        message: err instanceof Error ? err.message : undefined,
+      });
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -256,13 +306,15 @@ export function LiveFareCompareCard({
                 className="text-[11px] font-semibold truncate leading-tight mt-0.5"
                 style={{
                   color:
-                    cheapestSummary && cheapestSummary.perPaxRm !== null
+                    cheapestSummary && cheapestSummary.mode !== 'est'
                       ? 'var(--brand)'
                       : 'var(--text-muted)',
                 }}
               >
-                {cheapestSummary && cheapestSummary.perPaxRm !== null
-                  ? `${cheapestSummary.provider.shortName} · ${formatRm(cheapestSummary.perPaxRm)}/pax`
+                {cheapestSummary
+                  ? cheapestSummary.mode === 'est'
+                    ? `Est. from ~${formatRm(cheapestSummary.perPaxRm)}/pax`
+                    : `${cheapestSummary.provider.shortName} · ${formatRm(cheapestSummary.perPaxRm)}/pax`
                   : 'Compare 5 ride apps'}
               </div>
             </div>
@@ -272,7 +324,6 @@ export function LiveFareCompareCard({
             <button
               type="button"
               onClick={() => {
-                setAnalysis(null);
                 setSpotModalOpen(true);
               }}
               className="py-1.5 px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 border-0 cursor-pointer transition-transform active:scale-[0.97] fs-focus-ring"
@@ -353,8 +404,9 @@ export function LiveFareCompareCard({
               }}
             >
               {providerSummaries.map((item) => {
-                const { provider, fareRm, perPaxRm } = item;
-                const isCheapest = cheapestProviderId === provider.id && fareRm !== null;
+                const { provider, mode, perPaxRm } = item;
+                const isCheapest = cheapestProviderId === provider.id;
+                const isEstimate = mode === 'est';
                 const link = buildProviderBookingLink(provider.id, stopId, direction);
                 const isCopied = copiedProvider === provider.id;
 
@@ -392,21 +444,18 @@ export function LiveFareCompareCard({
                           <Check className="w-3.5 h-3.5" aria-hidden="true" />
                           Copied
                         </span>
-                      ) : perPaxRm !== null ? (
+                      ) : (
                         <span
                           className="text-[13px] font-extrabold font-mono-num"
                           style={{
-                            color: isCheapest ? 'var(--brand)' : 'var(--text-primary)',
+                            color: isCheapest
+                              ? 'var(--brand)'
+                              : isEstimate
+                                ? 'var(--text-secondary)'
+                                : 'var(--text-primary)',
                           }}
                         >
-                          {formatRm(perPaxRm)}/pax
-                        </span>
-                      ) : (
-                        <span
-                          className="text-xs font-semibold"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          Check
+                          {isEstimate ? `~${formatRm(perPaxRm)}/pax` : `${formatRm(perPaxRm)}/pax`}
                         </span>
                       )}
                       <ExternalLink
@@ -460,44 +509,6 @@ export function LiveFareCompareCard({
             </div>
           ) : (
             <>
-              {analysis && (
-                <div
-                  className="rounded-2xl p-3.5 border space-y-2.5"
-                  style={{
-                    backgroundColor: analysis.ok
-                      ? 'var(--brand-soft)'
-                      : 'color-mix(in srgb, var(--danger-soft) 35%, var(--bg-surface))',
-                    borderColor: analysis.ok
-                      ? 'color-mix(in srgb, var(--brand) 35%, transparent)'
-                      : 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                  }}
-                >
-                  <div
-                    className="text-xs font-extrabold flex items-center gap-1.5"
-                    style={{ color: analysis.ok ? 'var(--brand)' : 'var(--danger)' }}
-                  >
-                    {analysis.ok ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>
-                      {analysis.ok && analysis.detectedFareRm !== undefined
-                        ? `Posted ${getRideProvider(analysis.detectedProvider).name}: ${formatRm(analysis.detectedFareRm)}`
-                        : analysis.summary}
-                    </span>
-                  </div>
-                  {!analysis.ok && analysis.reason && (
-                    <p
-                      className="text-[11px] m-0 leading-snug"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {analysis.reason}
-                    </p>
-                  )}
-                </div>
-              )}
-
               <label
                 htmlFor={fileInputId}
                 className="fs-file-trigger w-full py-5 px-4 rounded-2xl border border-dashed flex flex-col items-center justify-center gap-2 text-center cursor-pointer"

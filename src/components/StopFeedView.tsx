@@ -405,7 +405,7 @@ export function StopFeedView({
           </button>
         </div>
 
-        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4">
+        <div className="flex gap-2 overflow-x-auto no-scrollbar py-2.5 -my-2 -mx-4 px-4">
           {BUKIT_JALIL_STOPS.map((stop) => {
             const active = stop.id === selectedStopId;
             const count = countByStop[stop.id] ?? 0;
@@ -421,7 +421,7 @@ export function StopFeedView({
                         backgroundColor: 'var(--text-primary)',
                         color: 'var(--bg-surface)',
                         borderColor: 'var(--text-primary)',
-                        boxShadow: '0 6px 16px -8px rgba(15, 31, 24, 0.45)',
+                        boxShadow: '0 4px 12px -4px rgba(15, 31, 24, 0.28)',
                       }
                     : {
                         backgroundColor: 'var(--bg-surface)',

@@ -32,7 +32,7 @@ import {
   formatRm,
   getRiderReliability,
   isPaymentQrImage,
-  isProfilePhotoImage,
+  isPhotoVerified,
   isValidMalaysiaPhone,
 } from '../lib/utils';
 import { RiderAvatar } from './RiderAvatar';
@@ -75,7 +75,7 @@ export function ProfileView({
   const tierPopoverId = useId();
   const selfiePopoverRef = useRef<HTMLDivElement>(null);
   const tierPopoverRef = useRef<HTMLDivElement>(null);
-  const hasSelfieBadge = isProfilePhotoImage(profile.avatarUrl);
+  const hasSelfieBadge = isPhotoVerified(profile.photoVerified);
   const reliability = getRiderReliability(profile);
 
   const positionPopoverFallback = (
@@ -217,57 +217,28 @@ export function ProfileView({
             className="fs-pass-avatar ring-1 ring-white/30 shadow-inner"
           />
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h1 className="fs-pass-name font-extrabold tracking-tight m-0 truncate leading-tight">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="fs-pass-name font-extrabold tracking-tight m-0 truncate leading-none">
                 {profile.fullName}
               </h1>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1 shrink-0 translate-y-[0.5px]">
                 {hasSelfieBadge && (
-                  <>
-                    <button
-                      type="button"
-                      popoverTarget={selfiePopoverId}
-                      onClick={(e) =>
-                        positionPopoverFallback(e.currentTarget, selfiePopoverRef.current)
-                      }
-                      aria-label="Selfie Verified badge info"
-                      className="fs-pass-icon-badge border flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-90 fs-focus-ring"
-                      style={{
-                        backgroundColor: 'rgba(255, 255, 255, 0.14)',
-                        borderColor: 'rgba(255, 255, 255, 0.22)',
-                        color: '#ffffff',
-                      }}
-                    >
-                      <BadgeCheck className="w-[11px] h-[11px]" strokeWidth={2.3} aria-hidden="true" />
-                    </button>
-                    <div
-                      ref={selfiePopoverRef}
-                      id={selfiePopoverId}
-                      popover="auto"
-                      className="fs-badge-popover"
-                    >
-                      <div className="flex items-start gap-2">
-                        <span
-                          className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
-                          style={{
-                            backgroundColor: 'rgba(16, 185, 129, 0.18)',
-                            borderColor: 'rgba(110, 231, 183, 0.3)',
-                            color: '#6ee7b7',
-                          }}
-                        >
-                          <BadgeCheck className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[11.5px] font-extrabold leading-tight text-white">
-                            Selfie Verified
-                          </div>
-                          <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
-                            One-time live face check passed to verify you’re a real APU student. Photo is never stored.
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  </>
+                  <button
+                    type="button"
+                    popoverTarget={selfiePopoverId}
+                    onClick={(e) =>
+                      positionPopoverFallback(e.currentTarget, selfiePopoverRef.current)
+                    }
+                    aria-label="Selfie Verified badge info"
+                    className="fs-pass-icon-badge border flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-90 fs-focus-ring"
+                    style={{
+                      backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                      borderColor: 'rgba(255, 255, 255, 0.22)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    <BadgeCheck className="w-[10.5px] h-[10.5px]" strokeWidth={2.4} aria-hidden="true" />
+                  </button>
                 )}
                 <button
                   type="button"
@@ -283,40 +254,71 @@ export function ProfileView({
                     color: tierIconColor,
                   }}
                 >
-                  <TierIcon className="w-[11px] h-[11px]" strokeWidth={2.3} aria-hidden="true" />
+                  <TierIcon className="w-[10.5px] h-[10.5px]" strokeWidth={2.4} aria-hidden="true" />
                 </button>
-                <div
-                  ref={tierPopoverRef}
-                  id={tierPopoverId}
-                  popover="auto"
-                  className="fs-badge-popover"
-                >
-                  <div className="flex items-start gap-2">
-                    <span
-                      className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
-                      style={{
-                        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                        borderColor: 'rgba(255, 255, 255, 0.16)',
-                        color: tierIconColor,
-                      }}
-                    >
-                      <TierIcon className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] font-extrabold leading-tight text-white">
-                        {reliability.label}
-                      </div>
-                      <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
-                        {reliability.detail}
-                      </p>
-                    </div>
-                  </div>
-                </div>
               </div>
             </div>
-            <p className="fs-pass-email text-emerald-100/80 m-0 truncate mt-1">
+            <p className="fs-pass-email text-emerald-100/80 m-0 truncate mt-1 leading-tight">
               {profile.email}
             </p>
+          </div>
+        </div>
+
+        {/* Floating Badge Popovers (kept outside flex row so gaps stay exact) */}
+        {hasSelfieBadge && (
+          <div
+            ref={selfiePopoverRef}
+            id={selfiePopoverId}
+            popover="auto"
+            className="fs-badge-popover"
+          >
+            <div className="flex items-start gap-2">
+              <span
+                className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
+                style={{
+                  backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                  borderColor: 'rgba(110, 231, 183, 0.3)',
+                  color: '#6ee7b7',
+                }}
+              >
+                <BadgeCheck className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-extrabold leading-tight text-white">
+                  Selfie Verified
+                </div>
+                <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
+                  One-time live face check passed to verify you’re a real APU student. Photo is never stored.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+        <div
+          ref={tierPopoverRef}
+          id={tierPopoverId}
+          popover="auto"
+          className="fs-badge-popover"
+        >
+          <div className="flex items-start gap-2">
+            <span
+              className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                borderColor: 'rgba(255, 255, 255, 0.16)',
+                color: tierIconColor,
+              }}
+            >
+              <TierIcon className="w-3 h-3" strokeWidth={2.3} aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-extrabold leading-tight text-white">
+                {reliability.label}
+              </div>
+              <p className="text-[10.5px] leading-snug text-emerald-100/80 m-0 mt-0.5">
+                {reliability.detail}
+              </p>
+            </div>
           </div>
         </div>
 

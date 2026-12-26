@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Car, CheckCircle2, ImagePlus, Loader2, Lock, RefreshCw, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { Car, CheckCircle2, ImagePlus, Loader2, Lock, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { getProviderTierLabel, getRideProvider, RIDE_PROVIDERS } from '../data/providers';
 import { APU_CAMPUS, BUKIT_JALIL_STOPS, DEPARTURE_OPTIONS, getStopById } from '../data/stops';
 import {
@@ -7,6 +7,7 @@ import {
   preloadFareOcr,
   type FareAnalysisResult,
 } from '../lib/fareVerification';
+import { notifyInApp } from '../lib/inAppNotification';
 import {
   calcDistanceKm,
   encodeCustomMeetingPoint,
@@ -134,8 +135,8 @@ export function CreateRideModal({
     setUploadingFareShot(true);
     try {
       const analysis = await analyzeFareScreenshot(file, vehicleType);
-      setFareAnalysis(analysis);
       if (analysis.ok && analysis.dataUrl) {
+        setFareAnalysis(analysis);
         setFareScreenshotUrl(analysis.dataUrl);
         if (analysis.detectedProvider) {
           setRideProvider(analysis.detectedProvider);
@@ -149,15 +150,27 @@ export function CreateRideModal({
             setVehicleType(matchedOpt.isSixSeater ? 'grab_6' : 'grab_4');
           }
         }
+        notifyInApp({
+          tone: 'success',
+          title: analysis.summary,
+        });
       } else {
+        setFareAnalysis(null);
         setFareScreenshotUrl('');
-        setError(
-          analysis.reason ||
-            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.'
-        );
+        notifyInApp({
+          tone: 'error',
+          title: analysis.summary || 'Screenshot rejected',
+          message:
+            analysis.reason ||
+            'Please upload a fresh (<10 mins) Grab, Bolt, inDrive, AirAsia Move, or Maxim fare screenshot.',
+        });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not verify fare screenshot.');
+      notifyInApp({
+        tone: 'error',
+        title: 'Could not verify fare screenshot',
+        message: err instanceof Error ? err.message : undefined,
+      });
     } finally {
       setUploadingFareShot(false);
       e.target.value = '';
@@ -570,60 +583,37 @@ export function CreateRideModal({
                 />
                 <span>Checking screenshot time, app & RM fare...</span>
               </div>
-            ) : fareScreenshotUrl || (fareAnalysis && !fareAnalysis.ok) ? (
+            ) : fareScreenshotUrl ? (
               <div className="space-y-2.5">
                 <div
                   className="rounded-2xl p-3.5 border space-y-3"
                   style={{
-                    backgroundColor:
-                      fareAnalysis && !fareAnalysis.ok
-                        ? 'color-mix(in srgb, var(--danger-soft) 28%, var(--bg-surface))'
-                        : 'var(--bg-surface)',
-                    borderColor:
-                      fareAnalysis && !fareAnalysis.ok
-                        ? 'color-mix(in srgb, var(--danger) 30%, transparent)'
-                        : 'color-mix(in srgb, var(--brand) 30%, transparent)',
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'color-mix(in srgb, var(--brand) 30%, transparent)',
                   }}
                 >
                   {/* Top Row: Thumbnail + Crisp Status + Dismiss */}
                   <div className="flex items-center gap-3">
-                    {(fareScreenshotUrl || fareAnalysis?.previewUrl) && (
-                      <img
-                        src={fareScreenshotUrl || fareAnalysis?.previewUrl}
-                        alt="Preview of uploaded ride fare screenshot"
-                        className="w-11 h-14 object-cover rounded-xl border shrink-0 block"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      />
-                    )}
+                    <img
+                      src={fareScreenshotUrl}
+                      alt="Preview of uploaded ride fare screenshot"
+                      className="w-11 h-14 object-cover rounded-xl border shrink-0 block"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    />
 
                     <div className="flex-1 min-w-0">
                       <div
                         className="text-[13px] font-extrabold flex items-center gap-1.5 leading-tight"
-                        style={{
-                          color:
-                            fareAnalysis && !fareAnalysis.ok
-                              ? 'var(--danger)'
-                              : 'var(--brand)',
-                        }}
+                        style={{ color: 'var(--brand)' }}
                       >
-                        {fareAnalysis && !fareAnalysis.ok ? (
-                          <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        )}
-                        <span className="truncate">
-                          {fareAnalysis && !fareAnalysis.ok
-                            ? fareAnalysis.summary || 'Invalid screenshot'
-                            : `${activeProvider.name} fare verified`}
-                        </span>
+                        <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{activeProvider.name} fare verified</span>
                       </div>
                       <p
                         className="text-[11px] mt-1 m-0 leading-snug"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        {fareAnalysis && !fareAnalysis.ok
-                          ? 'Upload a fresh screenshot taken within 10 mins'
-                          : 'Fare locked from screenshot for co-riders'}
+                        Fare locked from screenshot for co-riders
                       </p>
                     </div>
 
@@ -645,23 +635,15 @@ export function CreateRideModal({
                     </button>
                   </div>
 
-                  {/* Full-width Replace / Retry Upload Bar */}
+                  {/* Full-width Replace Upload Bar */}
                   <label
                     htmlFor={fareShotInputId}
                     className="fs-file-trigger w-full py-2 px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                    style={
-                      fareAnalysis && !fareAnalysis.ok
-                        ? {
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                            color: 'var(--danger)',
-                          }
-                        : {
-                            backgroundColor: 'var(--bg-elevated)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }
-                    }
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
                   >
                     <input
                       id={fareShotInputId}
@@ -672,11 +654,7 @@ export function CreateRideModal({
                       className="visually-hidden"
                     />
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {fareAnalysis && !fareAnalysis.ok
-                        ? 'Upload Fresh Screenshot'
-                        : 'Replace Screenshot'}
-                    </span>
+                    <span>Replace Screenshot</span>
                   </label>
                 </div>
 
