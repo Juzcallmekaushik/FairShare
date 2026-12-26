@@ -27,6 +27,61 @@ export function buildLobbyActivitySignature(lobby: RideLobby): string {
   ].join('|');
 }
 
+/**
+ * Parses scheduled departure labels (e.g. "In 30 mins", "In 1 hour", "At 5:30 PM")
+ * so pre-scheduled rides stay active until after their planned departure time.
+ */
+export function getScheduledDepartureMs(lobby: RideLobby): number | null {
+  const createdMs = new Date(lobby.createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return null;
+  const label = (lobby.departureLabel || '').trim();
+  if (!label || /leaving\s+now/i.test(label)) return null;
+
+  const minsMatch = label.match(/^in\s+(\d{1,3})\s*mins?$/i);
+  if (minsMatch) {
+    const mins = Number(minsMatch[1]);
+    if (Number.isFinite(mins) && mins > 0 && mins <= 360) {
+      return createdMs + mins * 60_000;
+    }
+  }
+
+  const hrMatch = label.match(/^in\s+(\d{1,2})\s*hours?$/i);
+  if (hrMatch) {
+    const hrs = Number(hrMatch[1]);
+    if (Number.isFinite(hrs) && hrs > 0 && hrs <= 6) {
+      return createdMs + hrs * 60 * 60_000;
+    }
+  }
+
+  const clockMatch = label.match(/(?:at\s+)?(\d{1,2}):(\d{2})\s*([AP]M)/i);
+  if (clockMatch) {
+    let h = Number(clockMatch[1]) % 12;
+    const m = Number(clockMatch[2]);
+    if (clockMatch[3].toUpperCase() === 'PM') h += 12;
+    if (m >= 0 && m <= 59) {
+      const base = new Date(createdMs);
+      const target = new Date(
+        base.getFullYear(),
+        base.getMonth(),
+        base.getDate(),
+        h,
+        m,
+        0,
+        0
+      );
+      if (target.getTime() < createdMs - 5 * 60_000) {
+        target.setDate(target.getDate() + 1);
+      }
+      const deltaMs = target.getTime() - createdMs;
+      if (deltaMs > 0 && deltaMs <= 12 * 60 * 60_000) {
+        return target.getTime();
+      }
+    }
+  }
+
+  return null;
+}
+
 export function getLobbyLastActivityMs(
   lobby: RideLobby,
   storedActivityMs?: number,
@@ -35,6 +90,11 @@ export function getLobbyLastActivityMs(
   const candidates: number[] = [];
   const createdMs = new Date(lobby.createdAt).getTime();
   if (Number.isFinite(createdMs)) candidates.push(createdMs);
+
+  const scheduledMs = getScheduledDepartureMs(lobby);
+  if (scheduledMs !== null) {
+    candidates.push(scheduledMs);
+  }
 
   if (lobby.lastActivityAt) {
     const dbActMs = new Date(lobby.lastActivityAt).getTime();

@@ -13,7 +13,7 @@ type StopPulseStatus = 'packed' | 'delayed' | 'no_bus';
 
 interface MongoStopReport {
   _id: string;
-  id: string;
+  id?: string;
   stopId: string;
   direction: Direction;
   userId: string;
@@ -24,7 +24,7 @@ interface MongoStopReport {
 
 interface MongoFareQuote {
   _id: string;
-  id: string;
+  id?: string;
   stopId: string;
   direction: Direction;
   rideProvider: RideProvider;
@@ -37,17 +37,21 @@ interface MongoFareQuote {
 }
 
 interface MongoParticipant {
-  id: string;
-  lobbyId: string;
+  /** Legacy field (no longer written; reconstructed as `${lobby._id}-${userId}`) */
+  id?: string;
+  /** Legacy field (no longer written) */
+  lobbyId?: string;
   userId: string;
   fullName: string;
   tpNumber: string;
-  gender: Gender;
-  photoVerified: boolean;
-  phoneNumber: string;
-  paymentHandle: string;
+  gender?: Gender;
+  photoVerified?: boolean;
+  /** Legacy field (never written; phone numbers are private) */
+  phoneNumber?: string;
+  /** Legacy field (no longer written; loaded live from Supabase profiles) */
+  paymentHandle?: string;
   isHost: boolean;
-  isReady: boolean;
+  isReady?: boolean;
   hasPaid: boolean;
   paymentReceiptUrl?: string;
   ridesCompleted?: number;
@@ -60,7 +64,8 @@ interface MongoParticipant {
 
 interface MongoRideLobby {
   _id: string;
-  id: string;
+  /** Legacy alias of _id (no longer written on new docs) */
+  id?: string;
   shortCode: string;
   hostId: string;
   stopId: string;
@@ -68,19 +73,20 @@ interface MongoRideLobby {
   rideProvider: RideProvider;
   vehicleType: VehicleType;
   maxSeats: 4 | 6;
-  genderPreference: GenderPreference;
-  departureLabel: string;
-  meetingPoint: string;
+  genderPreference?: GenderPreference;
+  departureLabel?: string;
+  meetingPoint?: string;
   status: LobbyStatus;
   estimatedFareRm: number;
-  actualFareRm: number | null;
-  tollRm: number;
-  fareScreenshotUrl: string;
-  grabPlate: string;
-  grabCarModel: string;
-  grabEtaMins: number | null;
+  actualFareRm?: number | null;
+  tollRm?: number;
+  fareScreenshotUrl?: string;
+  grabPlate?: string;
+  grabCarModel?: string;
+  grabEtaMins?: number | null;
   createdAt: string;
-  lastActivityAt: string;
+  lastActivityAt?: string;
+  completedAt?: string;
   participants: MongoParticipant[];
 }
 
@@ -498,9 +504,153 @@ async function purgeSupabaseLobbyMessages(lobbyId: string, userToken: string): P
   }
 }
 
-function stripHeavyLobbyFields(lobby: MongoRideLobby) {
+/**
+ * Only allow external hosted CDN URLs (e.g. Contentful) to be stored in MongoDB —
+ * never persist raw `data:image/...` base64 blobs inside MongoDB documents.
+ */
+function toHostedMediaUrl(raw?: string | null): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function getContentfulServerConfig(): {
+  spaceId: string;
+  managementToken: string;
+  environment: string;
+  locale: string;
+} | null {
+  const spaceId = (process.env.CONTENTFUL_SPACE_ID || process.env.VITE_CONTENTFUL_SPACE_ID)?.trim();
+  const managementToken = (
+    process.env.CONTENTFUL_MANAGEMENT_TOKEN || process.env.VITE_CONTENTFUL_MANAGEMENT_TOKEN
+  )?.trim();
+  const environment =
+    (process.env.CONTENTFUL_ENVIRONMENT || process.env.VITE_CONTENTFUL_ENVIRONMENT)?.trim() ||
+    'master';
+  const locale =
+    (process.env.CONTENTFUL_LOCALE || process.env.VITE_CONTENTFUL_LOCALE)?.trim() || 'en-US';
+  if (!spaceId || !managementToken) return null;
+  return { spaceId, managementToken, environment, locale };
+}
+
+function extractContentfulAssetId(url: string | undefined, expectedSpaceId: string): string | null {
+  if (!url) return null;
+  // Contentful CDN format: https://images.ctfassets.net/<spaceId>/<assetId>/<token>/<fileName>
+  const match = url.match(/ctfassets\.net\/([^/]+)\/([^/]+)\//i);
+  if (!match) return null;
+  if (match[1] !== expectedSpaceId) return null;
+  return match[2] || null;
+}
+
+async function deleteContentfulAssetById(
+  cfg: { spaceId: string; managementToken: string; environment: string },
+  assetId: string
+): Promise<void> {
+  const baseUrl = `https://api.contentful.com/spaces/${cfg.spaceId}/environments/${cfg.environment}/assets/${encodeURIComponent(assetId)}`;
+  try {
+    // Unpublish first (Contentful requires unpublishing before deleting a published asset)
+    await fetch(`${baseUrl}/published`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cfg.managementToken}` },
+    }).catch(() => {});
+    await fetch(baseUrl, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cfg.managementToken}` },
+    });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+/**
+ * Deletes specific Contentful asset URLs (e.g. fare screenshots & payment receipts)
+ * plus any remaining assets matching `fairshare_lobby_<lobbyId>_*`.
+ * Never touches permanent `fairshare_qr_*` host payment QRs.
+ */
+async function purgeContentfulLobbyAssets(
+  lobbyId: string | null,
+  urls: (string | undefined)[]
+): Promise<void> {
+  const cfg = getContentfulServerConfig();
+  if (!cfg) return;
+
+  const assetIds = new Set<string>();
+  for (const url of urls) {
+    const id = extractContentfulAssetId(url, cfg.spaceId);
+    if (id) assetIds.add(id);
+  }
+
+  // Also sweep any assets titled `fairshare_lobby_<lobbyId>_*`
+  if (lobbyId) {
+    const safeLobbyId = lobbyId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    if (safeLobbyId && safeLobbyId !== 'pending') {
+      const prefix = `fairshare_lobby_${safeLobbyId}_`;
+      const listUrl = `https://api.contentful.com/spaces/${cfg.spaceId}/environments/${cfg.environment}/assets?query=${encodeURIComponent(prefix)}&limit=50`;
+      try {
+        const res = await fetch(listUrl, {
+          headers: { Authorization: `Bearer ${cfg.managementToken}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            items?: {
+              sys?: { id?: string };
+              fields?: {
+                title?: Record<string, string>;
+                file?: Record<string, { fileName?: string }>;
+              };
+            }[];
+          };
+          for (const item of data.items ?? []) {
+            const id = item.sys?.id;
+            if (!id) continue;
+            const title = item.fields?.title?.[cfg.locale] ?? '';
+            const fileName = item.fields?.file?.[cfg.locale]?.fileName ?? '';
+            if (title.startsWith(prefix) || fileName.startsWith(prefix)) {
+              assetIds.add(id);
+            }
+          }
+        }
+      } catch {
+        // Continue deleting directly extracted IDs
+      }
+    }
+  }
+
+  if (assetIds.size === 0) return;
+  await Promise.all(
+    Array.from(assetIds).map((assetId) => deleteContentfulAssetById(cfg, assetId))
+  );
+}
+
+function collectLobbyMediaUrls(lobby: MongoRideLobby): (string | undefined)[] {
+  return [
+    lobby.fareScreenshotUrl,
+    ...(lobby.participants ?? []).map((p) => p.paymentReceiptUrl),
+  ];
+}
+
+function compactCompletedParticipants(participants: MongoParticipant[]): MongoParticipant[] {
+  return participants.map((p) => ({
+    userId: p.userId,
+    fullName: p.fullName,
+    tpNumber: p.tpNumber,
+    isHost: Boolean(p.isHost),
+    hasPaid: Boolean(p.hasPaid),
+    ...(p.unpaidFlagged ? { unpaidFlagged: true } : {}),
+    joinedAt: p.joinedAt,
+  }));
+}
+
+function stripHeavyLobbyFields(
+  lobby: MongoRideLobby,
+  liveProfiles?: Map<string, Record<string, unknown>>
+) {
+  const lobbyId = lobby.id || lobby._id;
   return {
-    id: lobby.id,
+    id: lobbyId,
     shortCode: lobby.shortCode,
     hostId: lobby.hostId,
     stopId: lobby.stopId,
@@ -508,40 +658,50 @@ function stripHeavyLobbyFields(lobby: MongoRideLobby) {
     rideProvider: normalizeProvider(lobby.rideProvider),
     vehicleType: lobby.vehicleType,
     maxSeats: lobby.maxSeats,
-    genderPreference: lobby.genderPreference,
-    departureLabel: lobby.departureLabel,
-    meetingPoint: lobby.meetingPoint,
+    genderPreference: lobby.genderPreference ?? 'any',
+    departureLabel: lobby.departureLabel || '',
+    meetingPoint: lobby.meetingPoint || '',
     status: lobby.status,
     estimatedFareRm: Number(lobby.estimatedFareRm),
-    actualFareRm: lobby.actualFareRm !== null ? Number(lobby.actualFareRm) : null,
+    actualFareRm: lobby.actualFareRm != null ? Number(lobby.actualFareRm) : null,
     tollRm: Number(lobby.tollRm || 0),
     fareScreenshotUrl: '',
     grabPlate: lobby.grabPlate || '',
     grabCarModel: lobby.grabCarModel || '',
     grabEtaMins: lobby.grabEtaMins ?? null,
     createdAt: lobby.createdAt,
-    lastActivityAt: lobby.lastActivityAt || lobby.createdAt,
-    participants: (lobby.participants ?? []).map((p) => ({
-      id: p.id,
-      lobbyId: lobby.id,
-      userId: p.userId,
-      fullName: p.fullName,
-      tpNumber: p.tpNumber,
-      gender: p.gender,
-      photoVerified: Boolean(p.photoVerified || p.hasSelfieBadge),
-      phoneNumber: '',
-      paymentHandle: '',
-      isHost: Boolean(p.isHost),
-      isReady: Boolean(p.isReady),
-      hasPaid: Boolean(p.hasPaid),
-      paymentReceiptUrl: '',
-      ridesCompleted: Number(p.ridesCompleted ?? 0),
-      lateCancels: Number(p.lateCancels ?? 0),
-      unpaidFlags: Number(p.unpaidFlags ?? 0),
-      unpaidFlagged: Boolean(p.unpaidFlagged),
-      hasSelfieBadge: Boolean(p.hasSelfieBadge),
-      joinedAt: p.joinedAt,
-    })),
+    lastActivityAt: lobby.lastActivityAt || lobby.completedAt || lobby.createdAt,
+    participants: (lobby.participants ?? []).map((p) => {
+      const lp = liveProfiles?.get(p.userId);
+      const verified =
+        isPhotoVerifiedValue(
+          (lp?.photo_verified as boolean | string | undefined) ??
+            (lp?.avatar_url as string | undefined)
+        ) ||
+        Boolean(p.photoVerified) ||
+        Boolean(p.hasSelfieBadge);
+      return {
+        id: p.id || `${lobbyId}-${p.userId}`,
+        lobbyId,
+        userId: p.userId,
+        fullName: p.fullName,
+        tpNumber: p.tpNumber,
+        gender: p.gender ?? 'prefer_not',
+        photoVerified: verified,
+        phoneNumber: '',
+        paymentHandle: '',
+        isHost: Boolean(p.isHost),
+        isReady: Boolean(p.isReady),
+        hasPaid: Boolean(p.hasPaid),
+        paymentReceiptUrl: '',
+        ridesCompleted: Number(lp?.rides_completed ?? p.ridesCompleted ?? 0),
+        lateCancels: Number(lp?.late_cancels ?? p.lateCancels ?? 0),
+        unpaidFlags: Number(lp?.unpaid_flags ?? p.unpaidFlags ?? 0),
+        unpaidFlagged: Boolean(p.unpaidFlagged),
+        hasSelfieBadge: verified,
+        joinedAt: p.joinedAt,
+      };
+    }),
   };
 }
 
@@ -665,7 +825,7 @@ export default async function handler(
           .toArray();
         return sendJson(res, 200, {
           reports: docs.map((r) => ({
-            id: r.id,
+            id: r.id || r._id,
             stopId: r.stopId,
             direction: r.direction,
             userId: r.userId,
@@ -684,7 +844,7 @@ export default async function handler(
           .toArray();
         return sendJson(res, 200, {
           quotes: docs.map((q) => ({
-            id: q.id,
+            id: q.id || q._id,
             stopId: q.stopId,
             direction: q.direction,
             rideProvider: normalizeProvider(q.rideProvider),
@@ -743,15 +903,27 @@ export default async function handler(
         });
       }
 
-      // Default GET: list recent active & historical lobbies
+      // Default GET: list recent active & completed lobbies (live-hydrate rider stats from Supabase)
       const docs = await col
-        .find({})
+        .find({ status: { $ne: 'cancelled' } })
         .sort({ createdAt: -1 })
         .limit(80)
         .toArray();
 
+      const activeUserIds = Array.from(
+        new Set(
+          docs
+            .filter((d) => d.status !== 'completed')
+            .flatMap((d) => (d.participants ?? []).map((p) => p.userId))
+        )
+      );
+      const liveProfiles =
+        activeUserIds.length > 0
+          ? await fetchSupabaseProfilesByIds(activeUserIds, token)
+          : undefined;
+
       return sendJson(res, 200, {
-        lobbies: docs.map(stripHeavyLobbyFields),
+        lobbies: docs.map((d) => stripHeavyLobbyFields(d, liveProfiles)),
       });
     }
 
@@ -783,30 +955,20 @@ export default async function handler(
         const provider = normalizeProvider(input.rideProvider);
 
         const hostParticipant: MongoParticipant = {
-          id: crypto.randomUUID(),
-          lobbyId: id,
           userId: profile.id,
           fullName: profile.fullName,
           tpNumber: profile.tpNumber,
           gender: profile.gender,
           photoVerified: profile.photoVerified,
-          phoneNumber: '',
-          paymentHandle: profile.paymentHandle,
           isHost: true,
           isReady: true,
           hasPaid: true,
-          paymentReceiptUrl: '',
-          ridesCompleted: profile.ridesCompleted,
-          lateCancels: profile.lateCancels,
-          unpaidFlags: profile.unpaidFlags,
-          unpaidFlagged: false,
-          hasSelfieBadge: profile.photoVerified,
           joinedAt: nowIso,
         };
 
+        const hostedFareUrl = toHostedMediaUrl(input.fareScreenshotUrl);
         const doc: MongoRideLobby = {
           _id: id,
-          id,
           shortCode,
           hostId: profile.id,
           stopId: input.stopId,
@@ -814,17 +976,12 @@ export default async function handler(
           rideProvider: provider,
           vehicleType: input.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
           maxSeats,
-          genderPreference,
+          ...(genderPreference === 'ladies_only' ? { genderPreference } : {}),
           departureLabel: input.departureLabel || 'Leaving now',
           meetingPoint: input.meetingPoint.trim(),
           status: 'open',
           estimatedFareRm: Number(input.estimatedFareRm) || 0,
-          actualFareRm: null,
-          tollRm: 0,
-          fareScreenshotUrl: input.fareScreenshotUrl || '',
-          grabPlate: '',
-          grabCarModel: '',
-          grabEtaMins: null,
+          ...(hostedFareUrl ? { fareScreenshotUrl: hostedFareUrl } : {}),
           createdAt: nowIso,
           lastActivityAt: nowIso,
           participants: [hostParticipant],
@@ -875,24 +1032,14 @@ export default async function handler(
         }
 
         const newParticipant: MongoParticipant = {
-          id: crypto.randomUUID(),
-          lobbyId,
           userId: profile.id,
           fullName: profile.fullName,
           tpNumber: profile.tpNumber,
           gender: profile.gender,
           photoVerified: profile.photoVerified,
-          phoneNumber: '',
-          paymentHandle: '',
           isHost: false,
           isReady: false,
           hasPaid: false,
-          paymentReceiptUrl: '',
-          ridesCompleted: profile.ridesCompleted,
-          lateCancels: profile.lateCancels,
-          unpaidFlags: profile.unpaidFlags,
-          unpaidFlagged: false,
-          hasSelfieBadge: profile.photoVerified,
           joinedAt: nowIso,
         };
 
@@ -943,18 +1090,11 @@ export default async function handler(
 
         const remaining = lobby.participants.filter((p) => p.userId !== profile.id);
         if (remaining.length === 0) {
-          await col.updateOne(
-            { _id: lobbyId },
-            {
-              $set: {
-                status: 'cancelled',
-                fareScreenshotUrl: '',
-                participants: [],
-                lastActivityAt: nowIso,
-              },
-            }
-          );
-          await purgeSupabaseLobbyMessages(lobbyId, token);
+          await Promise.all([
+            col.deleteOne({ _id: lobbyId }),
+            purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
+            purgeSupabaseLobbyMessages(lobbyId, token),
+          ]);
           return sendJson(res, 200, { outcome: 'cancelled', lateCancel: false });
         }
 
@@ -1216,14 +1356,15 @@ export default async function handler(
         if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
 
         const wasFlagged = Boolean(target.unpaidFlagged);
+        const previousReceiptUrl = target.paymentReceiptUrl;
+        const hostedReceiptUrl = toHostedMediaUrl(receiptUrl);
         const nextParticipants = lobby.participants.map((p) =>
           p.userId === targetUserId
             ? {
                 ...p,
                 hasPaid: true,
-                paymentReceiptUrl: receiptUrl,
-                unpaidFlagged: false,
-                unpaidFlags: wasFlagged ? Math.max(0, (p.unpaidFlags ?? 1) - 1) : p.unpaidFlags,
+                ...(hostedReceiptUrl ? { paymentReceiptUrl: hostedReceiptUrl } : {}),
+                ...(wasFlagged ? { unpaidFlagged: false } : {}),
               }
             : p
         );
@@ -1232,6 +1373,11 @@ export default async function handler(
           { _id: lobbyId },
           { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
         );
+
+        // Delete superseded receipt asset if rider uploaded a new one
+        if (previousReceiptUrl && previousReceiptUrl !== hostedReceiptUrl) {
+          await purgeContentfulLobbyAssets(null, [previousReceiptUrl]);
+        }
 
         if (wasFlagged) {
           const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
@@ -1271,9 +1417,21 @@ export default async function handler(
           updates.status && VALID_STATUSES.has(updates.status) ? updates.status : lobby.status;
         const isEndingRide = nextStatus === 'completed' || nextStatus === 'cancelled';
 
+        if (nextStatus === 'cancelled') {
+          await Promise.all([
+            col.deleteOne({ _id: lobbyId }),
+            purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
+            purgeSupabaseLobbyMessages(lobbyId, token),
+          ]);
+          return sendJson(res, 200, {
+            ok: true,
+            isEndingRide: true,
+            savingsPerRider: 0,
+          });
+        }
+
         const nextDocPatch: Partial<MongoRideLobby> = {
           status: nextStatus,
-          lastActivityAt: nowIso,
         };
         if (updates.rideProvider !== undefined) {
           nextDocPatch.rideProvider = normalizeProvider(updates.rideProvider);
@@ -1284,27 +1442,60 @@ export default async function handler(
         if (updates.tollRm !== undefined) {
           nextDocPatch.tollRm = Number(updates.tollRm) || 0;
         }
-        if (updates.grabPlate !== undefined) {
-          nextDocPatch.grabPlate = updates.grabPlate;
-        }
-        if (updates.grabCarModel !== undefined) {
-          nextDocPatch.grabCarModel = updates.grabCarModel;
-        }
-        if (updates.grabEtaMins !== undefined) {
-          nextDocPatch.grabEtaMins = updates.grabEtaMins;
-        }
-        if (isEndingRide) {
-          nextDocPatch.fareScreenshotUrl = '';
-          nextDocPatch.participants = lobby.participants.map((p) => ({
-            ...p,
-            paymentReceiptUrl: '',
-          }));
-        } else if (updates.fareScreenshotUrl !== undefined) {
-          nextDocPatch.fareScreenshotUrl = updates.fareScreenshotUrl;
+
+        let replacedFareUrl: string | undefined;
+        if (nextStatus === 'completed') {
+          nextDocPatch.completedAt = nowIso;
+          nextDocPatch.participants = compactCompletedParticipants(lobby.participants);
+        } else {
+          nextDocPatch.lastActivityAt = nowIso;
+          if (updates.grabPlate !== undefined) {
+            nextDocPatch.grabPlate = updates.grabPlate;
+          }
+          if (updates.grabCarModel !== undefined) {
+            nextDocPatch.grabCarModel = updates.grabCarModel;
+          }
+          if (updates.grabEtaMins !== undefined) {
+            nextDocPatch.grabEtaMins = updates.grabEtaMins;
+          }
+          if (updates.fareScreenshotUrl !== undefined) {
+            const hostedFareUrl = toHostedMediaUrl(updates.fareScreenshotUrl);
+            if (hostedFareUrl) {
+              if (lobby.fareScreenshotUrl && lobby.fareScreenshotUrl !== hostedFareUrl) {
+                replacedFareUrl = lobby.fareScreenshotUrl;
+              }
+              nextDocPatch.fareScreenshotUrl = hostedFareUrl;
+            }
+          }
         }
 
         const mergedLobby: MongoRideLobby = { ...lobby, ...nextDocPatch };
-        await col.updateOne({ _id: lobbyId }, { $set: nextDocPatch });
+        if (nextStatus === 'completed') {
+          // Compact completed ride in MongoDB: keep only necessary trip history & strip temporary fields
+          await col.updateOne(
+            { _id: lobbyId },
+            {
+              $set: nextDocPatch,
+              $unset: {
+                id: '',
+                fareScreenshotUrl: '',
+                grabPlate: '',
+                grabCarModel: '',
+                grabEtaMins: '',
+                departureLabel: '',
+                meetingPoint: '',
+                genderPreference: '',
+                lastActivityAt: '',
+              },
+            }
+          );
+        } else {
+          await col.updateOne({ _id: lobbyId }, { $set: nextDocPatch });
+        }
+
+        if (replacedFareUrl) {
+          await purgeContentfulLobbyAssets(null, [replacedFareUrl]);
+        }
 
         let savingsPerRider = 0;
         if (nextStatus === 'completed' && prevStatus !== 'completed') {
@@ -1330,7 +1521,10 @@ export default async function handler(
         }
 
         if (isEndingRide) {
-          await purgeSupabaseLobbyMessages(lobbyId, token);
+          await Promise.all([
+            purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
+            purgeSupabaseLobbyMessages(lobbyId, token),
+          ]);
         } else if (updates.status && updates.status !== prevStatus) {
           const provName = PROVIDER_NAMES[mergedLobby.rideProvider];
           const msgMap: Record<string, string> = {
@@ -1367,7 +1561,14 @@ export default async function handler(
         }
 
         const patch: Partial<MongoRideLobby> = { lastActivityAt: nowIso };
-        if (payload.fareScreenshotUrl) patch.fareScreenshotUrl = payload.fareScreenshotUrl;
+        const hostedFareUrl = toHostedMediaUrl(payload.fareScreenshotUrl);
+        let replacedFareUrl: string | undefined;
+        if (hostedFareUrl) {
+          if (lobby.fareScreenshotUrl && lobby.fareScreenshotUrl !== hostedFareUrl) {
+            replacedFareUrl = lobby.fareScreenshotUrl;
+          }
+          patch.fareScreenshotUrl = hostedFareUrl;
+        }
         if (payload.actualFareRm !== undefined) patch.actualFareRm = Number(payload.actualFareRm);
         if (payload.rideProvider) patch.rideProvider = normalizeProvider(payload.rideProvider);
         if (payload.grabPlate) patch.grabPlate = payload.grabPlate.toUpperCase();
@@ -1375,6 +1576,11 @@ export default async function handler(
         if (payload.grabEtaMins !== undefined) patch.grabEtaMins = payload.grabEtaMins;
 
         await col.updateOne({ _id: lobbyId }, { $set: patch });
+
+        // Immediately delete superseded fare screenshot from Contentful
+        if (replacedFareUrl) {
+          await purgeContentfulLobbyAssets(null, [replacedFareUrl]);
+        }
 
         const isDriverOnly =
           !payload.fareScreenshotUrl && Boolean(payload.grabPlate || payload.grabCarModel);
@@ -1424,7 +1630,6 @@ export default async function handler(
         const id = crypto.randomUUID();
         const doc: MongoStopReport = {
           _id: id,
-          id,
           stopId,
           direction,
           userId: profile.id,
@@ -1445,7 +1650,6 @@ export default async function handler(
         const id = crypto.randomUUID();
         const doc: MongoFareQuote = {
           _id: id,
-          id,
           stopId: q.stopId,
           direction: q.direction === 'from_apu' ? 'from_apu' : 'to_apu',
           rideProvider: normalizeProvider(q.rideProvider),
@@ -1459,7 +1663,7 @@ export default async function handler(
         await fareQuotes.insertOne(doc);
         return sendJson(res, 200, {
           quote: {
-            id: doc.id,
+            id: doc._id,
             stopId: doc.stopId,
             direction: doc.direction,
             rideProvider: doc.rideProvider,
@@ -1481,21 +1685,11 @@ export default async function handler(
           return sendJson(res, 403, { error: 'Only the host can cancel this ride.' });
         }
 
-        await col.updateOne(
-          { _id: lobbyId },
-          {
-            $set: {
-              status: 'cancelled',
-              fareScreenshotUrl: '',
-              participants: lobby.participants.map((p) => ({
-                ...p,
-                paymentReceiptUrl: '',
-              })),
-              lastActivityAt: nowIso,
-            },
-          }
-        );
-        await purgeSupabaseLobbyMessages(lobbyId, token);
+        await Promise.all([
+          col.deleteOne({ _id: lobbyId }),
+          purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
+          purgeSupabaseLobbyMessages(lobbyId, token),
+        ]);
 
         return sendJson(res, 200, { ok: true });
       }

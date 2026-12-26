@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Share2 } from 'lucide-react';
+import { Check, Copy, MessageCircle, Share2 } from 'lucide-react';
 import { getRideProvider } from '../data/providers';
 import { buildShareUrl, formatRm, calculateFareBreakdown, getRouteEndpoints } from '../lib/utils';
 import { BrandMark } from './BrandMark';
@@ -59,6 +59,12 @@ export function QrShareModal({ open, onClose, lobby }: QrShareModalProps) {
   };
 
   const provider = getRideProvider(lobby.rideProvider);
+  const seatsPhrase =
+    seatsLeft > 0
+      ? `${seatsLeft} seat${seatsLeft === 1 ? '' : 's'} left`
+      : 'Ride lobby';
+  const whatsappText = `${seatsPhrase} from ${route.pickup} → ${route.dropoff} (~${formatRm(breakdown.perPersonFull)}/pax on ${provider.name}${lobby.departureLabel ? ` · ${lobby.departureLabel}` : ''}) — join: ${shareUrl}`;
+  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
 
   const handleNativeShare = async () => {
     if (navigator.share) {
@@ -122,42 +128,58 @@ export function QrShareModal({ open, onClose, lobby }: QrShareModalProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="py-3 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer"
+        <div className="space-y-2">
+          <a
+            href={whatsappHref}
+            target="_blank"
+            rel="noreferrer"
+            className="w-full py-3 px-4 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 no-underline transition-transform active:scale-[0.98] fs-focus-ring"
             style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)',
+              backgroundColor: '#16a34a',
+              color: '#ffffff',
             }}
           >
-            {copied ? (
-              <>
-                <Check className="w-4 h-4" style={{ color: 'var(--brand)' }} />
-                Link Copied!
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4" />
-                Copy Link
-              </>
-            )}
-          </button>
+            <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Share to WhatsApp Group</span>
+          </a>
 
-          <button
-            type="button"
-            onClick={handleNativeShare}
-            className="py-3 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--brand)',
-              color: 'var(--brand-text)',
-            }}
-          >
-            <Share2 className="w-4 h-4" />
-            Share Lobby
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
+                  Link Copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Link
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNativeShare}
+              className="py-2.5 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--brand-soft)',
+                color: 'var(--brand)',
+              }}
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              More Apps
+            </button>
+          </div>
         </div>
       </div>
     </ModalDialog>

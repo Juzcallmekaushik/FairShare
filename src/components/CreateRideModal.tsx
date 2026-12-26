@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Car, CheckCircle2, ImagePlus, Loader2, Lock, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Car, CheckCircle2, Clock, ImagePlus, Loader2, Lock, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { getProviderTierLabel, getRideProvider, RIDE_PROVIDERS } from '../data/providers';
 import { APU_CAMPUS, BUKIT_JALIL_STOPS, DEPARTURE_OPTIONS, getStopById } from '../data/stops';
 import {
@@ -38,6 +38,25 @@ interface CreateRideModalProps {
   onCreate: (input: CreateLobbyInput) => Promise<void>;
 }
 
+const SCHEDULE_TIME_VALUE = '__schedule_time__';
+
+function getDefaultScheduleTimeValue(): string {
+  const d = new Date(Date.now() + 45 * 60_000);
+  const roundedMins = Math.ceil(d.getMinutes() / 15) * 15;
+  d.setMinutes(roundedMins, 0, 0);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatScheduledTimeLabel(hhmm: string): string {
+  const [hStr, mStr] = hhmm.split(':');
+  const h24 = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h24) || !Number.isFinite(m)) return 'In 30 mins';
+  const meridiem = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return `At ${h12}:${String(m).padStart(2, '0')} ${meridiem}`;
+}
+
 export function CreateRideModal({
   open,
   onClose,
@@ -54,6 +73,7 @@ export function CreateRideModal({
   const [vehicleType, setVehicleType] = useState<VehicleType>('grab_4');
   const [genderPreference, setGenderPreference] = useState<GenderPreference>('any');
   const [departureLabel, setDepartureLabel] = useState(DEPARTURE_OPTIONS[0]);
+  const [scheduledTime, setScheduledTime] = useState(getDefaultScheduleTimeValue);
   const [estimatedFareRm, setEstimatedFareRm] = useState(12);
   const [fareScreenshotUrl, setFareScreenshotUrl] = useState('');
   const [fareAnalysis, setFareAnalysis] = useState<FareAnalysisResult | null>(null);
@@ -87,6 +107,7 @@ export function CreateRideModal({
       setVehicleType('grab_4');
       setGenderPreference('any');
       setDepartureLabel(DEPARTURE_OPTIONS[0]);
+      setScheduledTime(getDefaultScheduleTimeValue());
       setEstimatedFareRm(calcBaseFareForStop(defaultStopId, customSpot));
       setFareScreenshotUrl('');
       setFareAnalysis(null);
@@ -203,6 +224,11 @@ export function CreateRideModal({
         ? encodeCustomMeetingPoint(customSpot, meetingPoint)
         : meetingPoint;
 
+    const finalDepartureLabel =
+      departureLabel === SCHEDULE_TIME_VALUE
+        ? formatScheduledTimeLabel(scheduledTime)
+        : departureLabel;
+
     setSubmitting(true);
     try {
       await onCreate({
@@ -211,7 +237,7 @@ export function CreateRideModal({
         rideProvider,
         vehicleType,
         genderPreference,
-        departureLabel,
+        departureLabel: finalDepartureLabel,
         meetingPoint: finalMeetingPoint,
         estimatedFareRm,
         fareScreenshotUrl,
@@ -310,9 +336,46 @@ export function CreateRideModal({
                   {opt}
                 </option>
               ))}
+              <option value={SCHEDULE_TIME_VALUE}>Schedule time...</option>
             </select>
           </div>
         </div>
+
+        {/* Custom Scheduled Time Picker (e.g., "Leaving after class at 5:30 PM") */}
+        {departureLabel === SCHEDULE_TIME_VALUE && (
+          <div
+            className="rounded-2xl px-3 py-2 border flex items-center justify-between gap-2.5"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'color-mix(in srgb, var(--brand) 30%, var(--border-subtle))',
+            }}
+          >
+            <label
+              htmlFor="create-schedule-time"
+              className="flex items-center gap-1.5 text-xs font-bold shrink-0"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+              <span>Pickup time</span>
+            </label>
+            <div className="flex items-center gap-2 min-w-0">
+              <input
+                id="create-schedule-time"
+                type="time"
+                required
+                value={scheduledTime}
+                onChange={(e) => setScheduledTime(e.target.value)}
+                className="fs-input font-mono-num text-xs font-bold !py-1.5 !px-2.5 !min-h-[34px] h-[34px]"
+              />
+              <span
+                className="text-[11px] font-extrabold px-2 py-1 rounded-lg whitespace-nowrap shrink-0"
+                style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+              >
+                {formatScheduledTimeLabel(scheduledTime)}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Interactive Map & Search when Other Spot is selected */}
         {isOtherSpot && (

@@ -205,4 +205,7 @@ export const DEPARTURE_OPTIONS = [
   'In 5 mins',
   'In 10 mins',
   'In 15 mins',
+  'In 30 mins',
+  'In 45 mins',
+  'In 1 hour',
 ];

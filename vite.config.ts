@@ -55,6 +55,36 @@ export default defineConfig({
       workbox: {
         importScripts: ['/sw-notifications.js'],
         navigateFallbackDenylist: [/^\/api\//, /^\/_vercel\//],
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/tiles\.openfreemap\.org\/(planet\/[^/]+\/|fonts\/|sprites\/|natural_earth\/)/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'openfreemap-tiles-v1',
+              expiration: {
+                maxEntries: 180,
+                maxAgeSeconds: 60 * 60 * 24 * 7,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/tiles\.openfreemap\.org\/(styles\/|planet$)/i,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'openfreemap-styles-v1',
+              expiration: {
+                maxEntries: 12,
+                maxAgeSeconds: 60 * 60 * 24 * 3,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
       manifest: {
         name: 'FairShare',

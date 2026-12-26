@@ -28,7 +28,8 @@ import {
   parseMeetingPoint,
 } from '../lib/utils';
 import { LiveFareCompareCard } from './LiveFareCompareCard';
-import { LocationMapPicker } from './LocationMapPicker';
+import { LocationMapPicker, preloadOpenFreeMap } from './LocationMapPicker';
+import { PwaInstallTip } from './PwaInstallTip';
 import { RideCard } from './RideCard';
 import type {
   CustomSpotLocation,
@@ -102,8 +103,9 @@ export function StopFeedView({
   const [clockTick, setClockTick] = useState(() => Date.now());
   const selectedStop = getStopById(selectedStopId);
 
-  // Refresh live Malaysia-time shuttle countdown every 30s
+  // Refresh live Malaysia-time shuttle countdown every 30s & warm up OpenFreeMap style on idle
   useEffect(() => {
+    preloadOpenFreeMap();
     const id = window.setInterval(() => setClockTick(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
@@ -210,6 +212,9 @@ export function StopFeedView({
 
   return (
     <div className="px-4 pt-2.5 pb-28 space-y-3">
+      {/* Compact Dismissible PWA "Add to Home Screen" Tip (first-time browser visitors only) */}
+      <PwaInstallTip />
+
       {/* Account Accountability Notice (Unpaid Flag or Late-Cancel Cooldown) */}
       {(hasUnpaidFlag || joinCooldownMins > 0) && (
         <div

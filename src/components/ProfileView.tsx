@@ -6,12 +6,14 @@ import {
   BadgeCheck,
   Bell,
   CheckCircle2,
+  ExternalLink,
   ImagePlus,
   Leaf,
   Loader2,
   Lock,
   LogOut,
   MapPin,
+  MessageCircle,
   Moon,
   Phone,
   QrCode,
@@ -766,6 +768,53 @@ export function ProfileView({
           })}
         </div>
       </section>
+
+      {/* Quick Report / Feedback Card */}
+      <a
+        href="https://www.instagram.com/fairshare_apu/"
+        target="_blank"
+        rel="noreferrer"
+        className="fs-profile-card rounded-3xl p-3.5 sm:p-4 border flex items-center gap-3 no-underline transition-transform active:scale-[0.985] fs-focus-ring"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <span
+          className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+          style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+          aria-hidden="true"
+        >
+          <MessageCircle className="w-[18px] h-[18px]" />
+        </span>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="fs-card-heading font-extrabold leading-tight truncate">
+              Feedback &amp; Support
+            </span>
+            <span
+              className="text-[10.5px] font-bold px-2 py-0.5 rounded-full shrink-0 leading-none"
+              style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+            >
+              @fairshare_apu
+            </span>
+          </div>
+          <div
+            className="text-[11.5px] mt-1 leading-snug"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Report a bug, missing bus stop, or feature idea
+          </div>
+        </div>
+
+        <ExternalLink
+          className="w-4 h-4 shrink-0"
+          style={{ color: 'var(--text-muted)' }}
+          aria-hidden="true"
+        />
+      </a>
 
       {/* Sign Out */}
       <button

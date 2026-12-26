@@ -6,6 +6,7 @@ import {
   setWorkerUrl,
   type GeoJSONSource,
   type MapMouseEvent,
+  type StyleSpecification,
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -16,10 +17,83 @@ import type { CustomSpotLocation, Direction } from '../types';
 
 setWorkerUrl(workerUrl);
 
-const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+// Lightweight OpenFreeMap vector styles (~20–24 KB vs 42 KB liberty) for snappy mobile loads
+const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+const OPENFREEMAP_PLANET_TILEJSON = 'https://tiles.openfreemap.org/planet';
 const ROUTE_SOURCE_ID = 'fairshare-route';
 const ROUTE_LAYER_ID = 'fairshare-route-line';
+
+const resolvedStyleCache = new Map<string, StyleSpecification>();
+const inFlightStyleCache = new Map<string, Promise<StyleSpecification | string>>();
+let planetTileJsonPromise: Promise<Record<string, unknown> | null> | null = null;
+
+function fetchPlanetTileJson(): Promise<Record<string, unknown> | null> {
+  if (!planetTileJsonPromise) {
+    planetTileJsonPromise = fetch(OPENFREEMAP_PLANET_TILEJSON)
+      .then((res) => (res.ok ? (res.json() as Promise<Record<string, unknown>>) : null))
+      .catch(() => null);
+  }
+  return planetTileJsonPromise;
+}
+
+/**
+ * Fetches & caches the OpenFreeMap style JSON with the `planet` TileJSON inlined in parallel,
+ * cutting out a sequential network waterfall on every map mount.
+ */
+function loadFastMapStyle(styleUrl: string): Promise<StyleSpecification | string> {
+  const cached = resolvedStyleCache.get(styleUrl);
+  if (cached) return Promise.resolve(cached);
+
+  const pending = inFlightStyleCache.get(styleUrl);
+  if (pending) return pending;
+
+  const task = Promise.all([
+    fetch(styleUrl).then((res) => (res.ok ? (res.json() as Promise<StyleSpecification>) : null)),
+    fetchPlanetTileJson(),
+  ])
+    .then(([styleJson, tileJson]) => {
+      if (!styleJson) return styleUrl;
+      const cloned: StyleSpecification = {
+        ...styleJson,
+        sources: { ...styleJson.sources },
+      };
+      const om = cloned.sources?.openmaptiles as Record<string, unknown> | undefined;
+      if (om && tileJson && Array.isArray(tileJson.tiles)) {
+        const { url: _unusedUrl, ...rest } = om;
+        void _unusedUrl;
+        cloned.sources.openmaptiles = {
+          ...rest,
+          tiles: tileJson.tiles,
+          minzoom: typeof tileJson.minzoom === 'number' ? tileJson.minzoom : 0,
+          maxzoom: typeof tileJson.maxzoom === 'number' ? tileJson.maxzoom : 14,
+        } as StyleSpecification['sources'][string];
+      }
+      resolvedStyleCache.set(styleUrl, cloned);
+      return cloned;
+    })
+    .catch(() => styleUrl)
+    .finally(() => {
+      inFlightStyleCache.delete(styleUrl);
+    });
+
+  inFlightStyleCache.set(styleUrl, task);
+  return task;
+}
+
+/** Gently warms up the active OpenFreeMap style & TileJSON during browser idle time. */
+export function preloadOpenFreeMap(): void {
+  if (typeof window === 'undefined') return;
+  const styleUrl = isDocumentDarkTheme() ? OPENFREEMAP_DARK_STYLE : OPENFREEMAP_LIGHT_STYLE;
+  const run = () => {
+    void loadFastMapStyle(styleUrl);
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run);
+  } else {
+    globalThis.setTimeout(run, 1200);
+  }
+}
 
 function isDocumentDarkTheme(): boolean {
   if (typeof document === 'undefined') return false;
@@ -109,6 +183,7 @@ export function LocationMapPicker({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [locating, setLocating] = useState(false);
   const [reversing, setReversing] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -172,21 +247,28 @@ export function LocationMapPicker({
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
-    const initialStyle = isDocumentDarkTheme()
+    let cancelled = false;
+    setMapReady(false);
+
+    const initialStyleUrl = isDocumentDarkTheme()
       ? OPENFREEMAP_DARK_STYLE
       : OPENFREEMAP_LIGHT_STYLE;
+    const preloadedStyle = resolvedStyleCache.get(initialStyleUrl);
 
     const map = new MapLibreMap({
       container,
-      style: initialStyle,
+      style: preloadedStyle ?? { version: 8, sources: {}, layers: [] },
       center: [pinLng, pinLat],
       zoom: 14,
       attributionControl: false,
       dragRotate: false,
       pitchWithRotate: false,
+      fadeDuration: 0,
+      maxTileCacheSize: 50,
     });
 
     const syncRouteLayer = () => {
+      if (cancelled) return;
       const { lat, lng } = pinCoordsRef.current;
       const geojson = buildRouteGeoJson(lat, lng);
       const existingSource = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
@@ -194,6 +276,7 @@ export function LocationMapPicker({
         existingSource.setData(geojson);
         return;
       }
+      if (!map.getStyle()?.layers) return;
       map.addSource(ROUTE_SOURCE_ID, {
         type: 'geojson',
         data: geojson,
@@ -216,6 +299,23 @@ export function LocationMapPicker({
     };
 
     map.on('style.load', syncRouteLayer);
+    const markReady = () => {
+      if (cancelled) return;
+      const layerCount = map.getStyle()?.layers?.length ?? 0;
+      if (layerCount > 2) {
+        setMapReady(true);
+      }
+    };
+    map.on('load', markReady);
+    map.on('idle', markReady);
+
+    if (!preloadedStyle) {
+      void loadFastMapStyle(initialStyleUrl).then((resolved) => {
+        if (!cancelled && mapRef.current === map) {
+          map.setStyle(resolved);
+        }
+      });
+    }
 
     // Subtle APU Campus anchor pin
     const campusEl = document.createElement('div');
@@ -267,14 +367,18 @@ export function LocationMapPicker({
     userMarkerRef.current = userMarker;
 
     // Keep map style synced if user toggles Light/Dark theme while open
-    let currentStyle = initialStyle;
+    let currentStyleUrl = initialStyleUrl;
     const themeObserver = new MutationObserver(() => {
-      const nextStyle = isDocumentDarkTheme()
+      const nextStyleUrl = isDocumentDarkTheme()
         ? OPENFREEMAP_DARK_STYLE
         : OPENFREEMAP_LIGHT_STYLE;
-      if (nextStyle !== currentStyle) {
-        currentStyle = nextStyle;
-        map.setStyle(nextStyle);
+      if (nextStyleUrl !== currentStyleUrl) {
+        currentStyleUrl = nextStyleUrl;
+        void loadFastMapStyle(nextStyleUrl).then((resolved) => {
+          if (!cancelled && mapRef.current === map) {
+            map.setStyle(resolved);
+          }
+        });
       }
     });
     themeObserver.observe(document.documentElement, {
@@ -289,6 +393,7 @@ export function LocationMapPicker({
     ro.observe(container);
 
     return () => {
+      cancelled = true;
       themeObserver.disconnect();
       ro.disconnect();
       map.remove();
@@ -549,6 +654,21 @@ export function LocationMapPicker({
           <Navigation className="w-3 h-3" style={{ color: 'var(--brand)' }} aria-hidden="true" />
           <span>{distanceKm} km from APU · Tap map to pin</span>
         </div>
+
+        {/* Bottom-left subtle loading pill while first vector tiles paint */}
+        {!mapReady && (
+          <div
+            className="absolute bottom-2.5 left-2.5 z-[400] px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 shadow-sm pointer-events-none backdrop-blur-md"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+              color: 'var(--text-secondary)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--brand)' }} aria-hidden="true" />
+            <span>Loading map...</span>
+          </div>
+        )}
 
         {/* Bottom-right floating GPS locate button */}
         <button
