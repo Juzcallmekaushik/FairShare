@@ -91,6 +91,30 @@ function getStepIndex(status: LobbyStatus): number {
   return 3;
 }
 
+const GO_NOW_VOTE_COOLDOWN_MS = 10 * 60_000;
+
+function getGoNowVoteKey(lobbyId: string, userId: string): string {
+  return `fairshare_go_now_vote_${lobbyId}_${userId}`;
+}
+
+function loadGoNowVoteUntil(lobbyId: string, userId: string): number {
+  try {
+    const raw = localStorage.getItem(getGoNowVoteKey(lobbyId, userId));
+    const ts = raw ? Number(raw) : 0;
+    return Number.isFinite(ts) && ts > Date.now() ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveGoNowVoteUntil(lobbyId: string, userId: string, untilMs: number): void {
+  try {
+    localStorage.setItem(getGoNowVoteKey(lobbyId, userId), String(untilMs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function RideLobbyView({
   lobby,
   currentUser,
@@ -100,7 +124,15 @@ export function RideLobbyView({
   onRefresh,
   onLeftLobby,
 }: RideLobbyViewProps) {
-  const [activeTab, setActiveTab] = useState<'ride' | 'chat'>('ride');
+  const [activeTab, setActiveTab] = useState<'ride' | 'chat'>(() => {
+    if (lobby.status === 'completed' || lobby.status === 'cancelled') return 'ride';
+    try {
+      const saved = sessionStorage.getItem(`fairshare_lobby_tab_${lobby.id}`);
+      return saved === 'chat' ? 'chat' : 'ride';
+    } catch {
+      return 'ride';
+    }
+  });
   const [chatText, setChatText] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
   const [actionBusyRiderId, setActionBusyRiderId] = useState<string | null>(null);
@@ -129,6 +161,10 @@ export function RideLobbyView({
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [sharingLiveLink, setSharingLiveLink] = useState(false);
   const [showExtraBooking, setShowExtraBooking] = useState(false);
+  const [goNowVoteUntilLocal, setGoNowVoteUntilLocal] = useState<number>(() =>
+    loadGoNowVoteUntil(lobby.id, currentUser.id)
+  );
+  const [voteClockNow, setVoteClockNow] = useState<number>(() => Date.now());
 
   const fareProofInputId = useId();
   const bookingProofInputId = useId();
@@ -161,12 +197,61 @@ export function RideLobbyView({
     return messages;
   }, [isRideEnded, messages]);
 
-  // Ensure chat tab closes immediately once a ride is completed or cancelled
+  // Ensure chat tab closes immediately once a ride is completed or cancelled, and remember tab on reload
   useEffect(() => {
     if (isRideEnded && activeTab !== 'ride') {
       setActiveTab('ride');
     }
-  }, [isRideEnded, activeTab]);
+    try {
+      if (isRideEnded) {
+        sessionStorage.removeItem(`fairshare_lobby_tab_${lobby.id}`);
+      } else {
+        sessionStorage.setItem(`fairshare_lobby_tab_${lobby.id}`, activeTab);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isRideEnded, activeTab, lobby.id]);
+
+  // Keep per-lobby "Vote: Let's Go Now" 10-minute cooldown synced across reloads & chat history
+  useEffect(() => {
+    setGoNowVoteUntilLocal(loadGoNowVoteUntil(lobby.id, currentUser.id));
+  }, [lobby.id, currentUser.id]);
+
+  const goNowVoteUntil = useMemo(() => {
+    let latestMsgUntil = 0;
+    for (const msg of displayMessages) {
+      if (
+        !msg.isSystem &&
+        msg.userId === currentUser.id &&
+        /happy to book now/i.test(msg.body)
+      ) {
+        const ts = new Date(msg.createdAt).getTime();
+        if (Number.isFinite(ts)) {
+          latestMsgUntil = Math.max(latestMsgUntil, ts + GO_NOW_VOTE_COOLDOWN_MS);
+        }
+      }
+    }
+    return Math.max(goNowVoteUntilLocal, latestMsgUntil);
+  }, [displayMessages, currentUser.id, goNowVoteUntilLocal]);
+
+  const goNowCooldownRemainingMs = Math.max(0, goNowVoteUntil - voteClockNow);
+
+  useEffect(() => {
+    if (goNowCooldownRemainingMs <= 0) return;
+    const id = window.setInterval(() => {
+      setVoteClockNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [goNowCooldownRemainingMs > 0]);
+
+  const goNowCooldownLabel = useMemo(() => {
+    if (goNowCooldownRemainingMs <= 0) return '';
+    const totalSec = Math.ceil(goNowCooldownRemainingMs / 1000);
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+  }, [goNowCooldownRemainingMs]);
 
   const latestSharedRide = useMemo(
     () => findLatestSharedRide(displayMessages),
@@ -1358,24 +1443,42 @@ export function RideLobbyView({
                     myParticipant && (
                       <button
                         type="button"
-                        disabled={sendingMsg}
-                        onClick={() =>
+                        disabled={sendingMsg || goNowCooldownRemainingMs > 0}
+                        onClick={() => {
+                          if (goNowCooldownRemainingMs > 0) return;
+                          const until = Date.now() + GO_NOW_VOTE_COOLDOWN_MS;
+                          saveGoNowVoteUntil(lobby.id, currentUser.id, until);
+                          setGoNowVoteUntilLocal(until);
+                          setVoteClockNow(Date.now());
                           void handleSendChat(
                             undefined,
                             `I'm happy to book now with ${displayParticipants.length} riders (${formatRm(breakdown.perPersonCurrent)}/pax) — no need to wait!`
-                          ).then(() => flashNotice('Let the host know you’re ready to book now!'))
-                        }
-                        className="w-full py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 fs-focus-ring"
+                          ).then(() =>
+                            flashNotice('Voted! Host notified — 10m cooldown started.', 'success')
+                          );
+                        }}
+                        className="w-full py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed fs-focus-ring"
                         style={{
                           backgroundColor: 'var(--bg-surface)',
                           borderColor: 'color-mix(in srgb, var(--brand) 35%, transparent)',
                           color: 'var(--brand)',
                         }}
                       >
-                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>
-                          Vote: Let’s Go Now ({formatRm(breakdown.perPersonCurrent)}/pax)
-                        </span>
+                        {goNowCooldownRemainingMs > 0 ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="font-mono-num">
+                              Voted · Wait {goNowCooldownLabel}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              Vote: Let’s Go Now ({formatRm(breakdown.perPersonCurrent)}/pax)
+                            </span>
+                          </>
+                        )}
                       </button>
                     )
                   )}

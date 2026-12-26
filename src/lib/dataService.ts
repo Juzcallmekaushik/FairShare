@@ -742,15 +742,27 @@ export const dataService = {
       };
     }
 
-    const mongoRes = await mongoRidesGet<{
-      fareScreenshotUrl: string;
-      hostPaymentHandle: string;
-      receiptsByUserId: Record<string, string>;
-      selfieVerifiedByUserId: Record<string, boolean>;
-      lastActivityAt?: string;
-    }>(`action=media&lobbyId=${encodeURIComponent(lobbyId)}`);
-    if (mongoRes.available) {
-      return mongoRes.data;
+    try {
+      const mongoRes = await mongoRidesGet<{
+        fareScreenshotUrl: string;
+        hostPaymentHandle: string;
+        receiptsByUserId: Record<string, string>;
+        selfieVerifiedByUserId: Record<string, boolean>;
+        lastActivityAt?: string;
+      }>(`action=media&lobbyId=${encodeURIComponent(lobbyId)}`);
+      if (mongoRes.available) {
+        return mongoRes.data;
+      }
+    } catch (err) {
+      if (err instanceof Error && /not found/i.test(err.message)) {
+        return {
+          fareScreenshotUrl: '',
+          hostPaymentHandle: '',
+          receiptsByUserId: {},
+          selfieVerifiedByUserId: {},
+        };
+      }
+      throw err;
     }
 
     // Try selecting with optional payment_receipt_url, avatar_url & last_activity_at; gracefully fall back if not yet migrated
@@ -2380,13 +2392,22 @@ export const dataService = {
     }
 
     // Supabase Realtime Broadcast channel for instant MongoDB ride / pulse / fare-quote updates
-    // (no Postgres replication listeners needed since rides, pulses & fare quotes live in MongoDB)
+    // Also refreshes automatically whenever the mobile WebSocket reconnects after app switching.
+    let hasSubscribedOnce = false;
     const channel = supabase
       .channel('fairshare-live', {
         config: { broadcast: { self: false } },
       })
       .on('broadcast', { event: 'rides_changed' }, onUpdate)
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          if (hasSubscribedOnce) {
+            onUpdate();
+          } else {
+            hasSubscribedOnce = true;
+          }
+        }
+      });
 
     activeLiveChannel = channel;
 

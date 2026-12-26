@@ -16,6 +16,11 @@ dist-ssr
 # Database backups (contain user data / roles)
 supabase/backup/
 
+# Brag launch video outputs & local brag skill
+brag-output/
+.agents/
+skills-lock.json
+
 # Editor & OS
 .vscode/*
 !.vscode/extensions.json

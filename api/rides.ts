@@ -505,6 +505,50 @@ async function purgeSupabaseLobbyMessages(lobbyId: string, userToken: string): P
 }
 
 /**
+ * Publishes an instant Supabase Realtime Broadcast over HTTPS so every connected phone
+ * refreshes immediately after any MongoDB ride / seat / payment / pulse / quote change
+ * (reliable even when the acting user's mobile WebSocket briefly dropped).
+ */
+async function broadcastRidesChangedServer(
+  action: string,
+  lobbyId?: string,
+  userToken?: string
+): Promise<void> {
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  const apiKey = serviceKey || anonKey;
+  if (!url || !apiKey) return;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    await fetch(`${url}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${serviceKey || userToken || apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: 'fairshare-live',
+            event: 'rides_changed',
+            payload: {
+              ts: Date.now(),
+              action,
+              ...(lobbyId ? { lobbyId } : {}),
+            },
+          },
+        ],
+      }),
+    });
+    clearTimeout(timer);
+  } catch {
+    // Non-fatal; client broadcast + focus/poll safety net still sync
+  }
+}
+
+/**
  * Only allow external hosted CDN URLs (e.g. Contentful) to be stored in MongoDB —
  * never persist raw `data:image/...` base64 blobs inside MongoDB documents.
  */
@@ -935,6 +979,16 @@ export default async function handler(
     const body = await readJsonBody(req);
     const nowIso = new Date().toISOString();
 
+    // Helper: emit server-side Realtime broadcast right before sending a successful POST response
+    const sendMutated = async (payload: unknown, affectedLobbyId?: string) => {
+      await broadcastRidesChangedServer(
+        String(body.action || 'update'),
+        affectedLobbyId ?? body.lobbyId?.trim(),
+        token
+      );
+      return sendJson(res, 200, payload);
+    };
+
     switch (body.action) {
       case 'create': {
         const input = body.input;
@@ -996,7 +1050,7 @@ export default async function handler(
           token
         );
 
-        return sendJson(res, 200, { lobby: stripHeavyLobbyFields(doc) });
+        return sendMutated({ lobby: stripHeavyLobbyFields(doc) }, id);
       }
 
       case 'join': {
@@ -1069,7 +1123,7 @@ export default async function handler(
           token
         );
 
-        return sendJson(res, 200, { ok: true, lobby: stripHeavyLobbyFields(updated) });
+        return sendMutated({ ok: true, lobby: stripHeavyLobbyFields(updated) }, lobbyId);
       }
 
       case 'leave': {
@@ -1095,7 +1149,7 @@ export default async function handler(
             purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
             purgeSupabaseLobbyMessages(lobbyId, token),
           ]);
-          return sendJson(res, 200, { outcome: 'cancelled', lateCancel: false });
+          return sendMutated({ outcome: 'cancelled', lateCancel: false }, lobbyId);
         }
 
         const isLateCancel =
@@ -1145,12 +1199,15 @@ export default async function handler(
             : `${profile.fullName} left the ride lobby.`;
         await insertSupabaseSystemMessage(lobbyId, leaveMsg, null, token);
 
-        return sendJson(res, 200, {
-          outcome: me.isHost ? 'transferred' : 'left',
-          newHostName,
-          lateCancel: isLateCancel,
-          cooldownUntil,
-        });
+        return sendMutated(
+          {
+            outcome: me.isHost ? 'transferred' : 'left',
+            newHostName,
+            lateCancel: isLateCancel,
+            cooldownUntil,
+          },
+          lobbyId
+        );
       }
 
       case 'remove-participant': {
@@ -1197,7 +1254,7 @@ export default async function handler(
           token
         );
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'confirm-paid': {
@@ -1250,7 +1307,7 @@ export default async function handler(
           await insertSupabaseSystemMessage(lobbyId, notice, profile.id, token);
         }
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'flag-unpaid': {
@@ -1308,7 +1365,7 @@ export default async function handler(
           );
         }
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'toggle-flag': {
@@ -1335,7 +1392,7 @@ export default async function handler(
           { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
         );
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'submit-receipt': {
@@ -1396,7 +1453,7 @@ export default async function handler(
           await insertSupabaseSystemMessage(lobbyId, notice, profile.id, token);
         }
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'update-booking': {
@@ -1423,11 +1480,14 @@ export default async function handler(
             purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
             purgeSupabaseLobbyMessages(lobbyId, token),
           ]);
-          return sendJson(res, 200, {
-            ok: true,
-            isEndingRide: true,
-            savingsPerRider: 0,
-          });
+          return sendMutated(
+            {
+              ok: true,
+              isEndingRide: true,
+              savingsPerRider: 0,
+            },
+            lobbyId
+          );
         }
 
         const nextDocPatch: Partial<MongoRideLobby> = {
@@ -1537,11 +1597,14 @@ export default async function handler(
           }
         }
 
-        return sendJson(res, 200, {
-          ok: true,
-          isEndingRide,
-          savingsPerRider,
-        });
+        return sendMutated(
+          {
+            ok: true,
+            isEndingRide,
+            savingsPerRider,
+          },
+          lobbyId
+        );
       }
 
       case 'update-fare-proof': {
@@ -1597,7 +1660,7 @@ export default async function handler(
         if (payload.grabEtaMins !== undefined) parts.push(`· ETA ${payload.grabEtaMins}m`);
 
         await insertSupabaseSystemMessage(lobbyId, `${parts.join(' ')}.`, null, token);
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'extend-activity': {
@@ -1616,7 +1679,7 @@ export default async function handler(
           profile.id,
           token
         );
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       case 'report-stop': {
@@ -1638,7 +1701,7 @@ export default async function handler(
           expiresAt: new Date(Date.now() + 15 * 60_000),
         };
         await stopReports.insertOne(doc);
-        return sendJson(res, 200, { ok: true, id });
+        return sendMutated({ ok: true, id });
       }
 
       case 'submit-fare-quote': {
@@ -1661,7 +1724,7 @@ export default async function handler(
           expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         };
         await fareQuotes.insertOne(doc);
-        return sendJson(res, 200, {
+        return sendMutated({
           quote: {
             id: doc._id,
             stopId: doc.stopId,
@@ -1691,7 +1754,7 @@ export default async function handler(
           purgeSupabaseLobbyMessages(lobbyId, token),
         ]);
 
-        return sendJson(res, 200, { ok: true });
+        return sendMutated({ ok: true });
       }
 
       default:

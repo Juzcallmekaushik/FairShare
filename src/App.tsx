@@ -61,6 +61,85 @@ import type {
 type NavTab = 'stops' | 'rides' | 'profile';
 
 const THEME_STORAGE_KEY = 'fairshare_theme_pref_v2';
+const SCREEN_STATE_STORAGE_KEY = 'fairshare_screen_state_v1';
+
+interface SavedScreenState {
+  tab: NavTab;
+  activeLobbyId: string | null;
+  selectedStopId: string;
+  direction: Direction;
+}
+
+function loadSavedScreenState(): SavedScreenState {
+  const defaults: SavedScreenState = {
+    tab: 'stops',
+    activeLobbyId: null,
+    selectedStopId: 'lrt-bj',
+    direction: 'to_apu',
+  };
+
+  let stored: Partial<SavedScreenState> = {};
+  try {
+    const raw = localStorage.getItem(SCREEN_STATE_STORAGE_KEY);
+    if (raw) {
+      stored = JSON.parse(raw) as Partial<SavedScreenState>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const urlTab = params.get('tab');
+  const urlLobby = params.get('lobby')?.trim() || null;
+  const urlStop = params.get('stop')?.trim();
+  const urlDir = params.get('dir');
+
+  const validTab = (v: unknown): v is NavTab =>
+    v === 'stops' || v === 'rides' || v === 'profile';
+
+  const tab: NavTab = validTab(urlTab)
+    ? urlTab
+    : validTab(stored.tab)
+      ? stored.tab
+      : defaults.tab;
+
+  const activeLobbyId =
+    urlLobby ??
+    (!urlTab && typeof stored.activeLobbyId === 'string' && stored.activeLobbyId.trim()
+      ? stored.activeLobbyId.trim()
+      : null);
+
+  const selectedStopId =
+    urlStop ||
+    (typeof stored.selectedStopId === 'string' && stored.selectedStopId.trim()
+      ? stored.selectedStopId.trim()
+      : defaults.selectedStopId);
+
+  const direction: Direction =
+    urlDir === 'from_apu' || urlDir === 'to_apu'
+      ? urlDir
+      : stored.direction === 'from_apu' || stored.direction === 'to_apu'
+        ? stored.direction
+        : defaults.direction;
+
+  return { tab, activeLobbyId, selectedStopId, direction };
+}
+
+function saveScreenState(state: SavedScreenState): void {
+  try {
+    localStorage.setItem(SCREEN_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearSavedScreenState(): void {
+  try {
+    localStorage.removeItem(SCREEN_STATE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 const PULSE_COOLDOWN_MS = 10 * 60_000;
 const PULSE_COOLDOWN_STORAGE_KEY = 'fairshare_pulse_cooldowns_v1';
 
@@ -131,18 +210,20 @@ function readLocation() {
 export function App() {
   const isMobile = useIsMobileDevice();
   const [locationState, setLocationState] = useState(readLocation);
+  const [initialScreen] = useState<SavedScreenState>(() => loadSavedScreenState());
   const [user, setUser] = useState<StudentProfile | null>(null);
   const [initializing, setInitializing] = useState(true);
-  const [tab, setTab] = useState<NavTab>('stops');
+  const [tab, setTab] = useState<NavTab>(initialScreen.tab);
 
-  const [selectedStopId, setSelectedStopId] = useState<string>('lrt-bj');
-  const [direction, setDirection] = useState<Direction>('to_apu');
+  const [selectedStopId, setSelectedStopId] = useState<string>(initialScreen.selectedStopId);
+  const [direction, setDirection] = useState<Direction>(initialScreen.direction);
   const [customSpot, setCustomSpot] = useState<CustomSpotLocation | null>(null);
 
   const [lobbies, setLobbies] = useState<RideLobby[]>([]);
+  const [lobbiesLoaded, setLobbiesLoaded] = useState(false);
   const [reports, setReports] = useState<StopReport[]>([]);
   const [fareQuotes, setFareQuotes] = useState<FareSpotQuote[]>([]);
-  const [activeLobbyId, setActiveLobbyId] = useState<string | null>(null);
+  const [activeLobbyId, setActiveLobbyId] = useState<string | null>(initialScreen.activeLobbyId);
   const [activeMessages, setActiveMessages] = useState<RideMessage[]>([]);
   const [activeLobbyMedia, setActiveLobbyMedia] = useState<{
     lobbyId: string;
@@ -437,6 +518,7 @@ export function App() {
         dataService.fetchFareQuotes(),
       ]);
       setLobbies(nextLobbies);
+      setLobbiesLoaded(true);
       setReports(nextReports);
       setFareQuotes(nextQuotes);
 
@@ -488,20 +570,70 @@ export function App() {
     }
   }, [userId, showToast]);
 
-  // Initial load & debounced Realtime subscription (keyed ONLY to userId to prevent re-subscribe loops)
+  // Persist current screen state (tab, opened lobby, selected stop, direction) so page reloads
+  // return the student to the exact screen they were viewing.
+  useEffect(() => {
+    saveScreenState({ tab, activeLobbyId, selectedStopId, direction });
+    if (!isAppRoute || pendingJoinCode || pendingStopAction) return;
+
+    const params = new URLSearchParams();
+    if (activeLobbyId) {
+      params.set('lobby', activeLobbyId);
+    } else {
+      if (tab !== 'stops') params.set('tab', tab);
+      if (tab === 'stops' && selectedStopId !== 'lrt-bj') params.set('stop', selectedStopId);
+      if (tab === 'stops' && direction !== 'to_apu') params.set('dir', direction);
+    }
+    const nextSearch = params.toString() ? `?${params.toString()}` : '';
+    const nextHref = `/app${nextSearch}`;
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (nextHref !== currentHref) {
+      window.history.replaceState(null, '', nextHref);
+      const nextLoc = readLocation();
+      lastLocationRef.current = nextLoc;
+      setLocationState(nextLoc);
+    }
+  }, [tab, activeLobbyId, selectedStopId, direction, isAppRoute, pendingJoinCode, pendingStopAction]);
+
+  // If a restored lobby no longer exists after initial load (e.g. cancelled while away), clear it cleanly
+  useEffect(() => {
+    if (lobbiesLoaded && activeLobbyId && !lobbies.some((l) => l.id === activeLobbyId)) {
+      setActiveLobbyId(null);
+    }
+  }, [lobbiesLoaded, activeLobbyId, lobbies]);
+
+  // Initial load, debounced Realtime subscription, and mobile resume (visibility/focus/online) sync
   useEffect(() => {
     if (!userId) return;
     void refreshData();
     let debounceTimer: number | null = null;
-    const unsubscribe = dataService.subscribeRealtime(() => {
+    const scheduleRefresh = () => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
         void refreshData();
-      }, 450);
-    });
+      }, 150);
+    };
+
+    const unsubscribe = dataService.subscribeRealtime(scheduleRefresh);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshData();
+      }
+    };
+    const handleOnline = () => {
+      void refreshData();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
       unsubscribe();
     };
   }, [userId, refreshData]);
@@ -547,18 +679,34 @@ export function App() {
         dataService
           .fetchMessages(activeLobbyId)
           .then((msgs) => {
-            if (!cancelled) setActiveMessages(msgs);
+            if (!cancelled) {
+              setActiveMessages(msgs);
+              // System messages indicate rider actions (join/leave/receipt/booking) — refresh lobby state too
+              const latest = msgs[msgs.length - 1];
+              if (latest?.isSystem) {
+                void refreshData();
+              }
+            }
           })
           .catch(() => {});
-      }, 200);
+      }, 150);
     });
+
+    // Lightweight 8s safety-net poll ONLY while viewing an active lobby in the foreground
+    // (covers flaky mobile Wi-Fi/4G networks where WebSockets drop silently)
+    const fallbackPollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshData();
+      }
+    }, 8000);
 
     return () => {
       cancelled = true;
       if (chatDebounce !== null) window.clearTimeout(chatDebounce);
+      window.clearInterval(fallbackPollId);
       unsubscribeChat();
     };
-  }, [userId, activeLobbyId, isActiveLobbyEnded]);
+  }, [userId, activeLobbyId, isActiveLobbyEnded, refreshData]);
 
   const activeLobby = useMemo(() => {
     const base = lobbies.find((l) => l.id === activeLobbyId) ?? null;
@@ -866,7 +1014,9 @@ export function App() {
 
   const handleSignOut = async () => {
     await dataService.signOut();
+    clearSavedScreenState();
     setUser(null);
+    setLobbiesLoaded(false);
     setActiveLobbyId(null);
     setTab('stops');
     navigate('/', { replace: true });
@@ -1264,6 +1414,17 @@ export function App() {
             }}
             onSignOut={handleSignOut}
           />
+        ) : activeLobbyId && !activeLobby && !lobbiesLoaded ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3">
+            <img
+              src="/logo.png?v=3"
+              alt=""
+              width={56}
+              height={56}
+              className="fs-loading-logo w-14 h-14 object-contain"
+              aria-hidden="true"
+            />
+          </div>
         ) : activeLobby ? (
           <>
             <RideLobbyView
