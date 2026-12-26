@@ -209,10 +209,12 @@ async function getMongoCollections(): Promise<{
   }
   if (!globalMongo.__fairshareMongoPromise) {
     const connectWithSrvFallback = async (): Promise<MongoClient> => {
-      const client = new MongoClient(cfg.uri, {
+      const clientOpts = {
         maxPoolSize: 10,
-        serverSelectionTimeoutMS: 6000,
-      });
+        serverSelectionTimeoutMS: 8000,
+        autoSelectFamily: false,
+      };
+      const client = new MongoClient(cfg.uri, clientOpts);
       try {
         return await client.connect();
       } catch (err) {
@@ -224,10 +226,7 @@ async function getMongoCollections(): Promise<{
           } catch {
             // ignore if runtime disallows setServers
           }
-          const retryClient = new MongoClient(cfg.uri, {
-            maxPoolSize: 10,
-            serverSelectionTimeoutMS: 6000,
-          });
+          const retryClient = new MongoClient(cfg.uri, clientOpts);
           return await retryClient.connect();
         }
         throw err;
@@ -420,18 +419,23 @@ async function fetchSupabaseProfilesByIds(
 
 async function patchSupabaseProfileServer(
   userId: string,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  actorToken?: string,
+  actorUserId?: string
 ): Promise<boolean> {
-  const { url, serviceKey } = getSupabaseEnv();
-  if (!url || !serviceKey) return false;
+  const { url, anonKey, serviceKey } = getSupabaseEnv();
+  if (!url) return false;
+  const authToken = serviceKey || (userId === actorUserId ? actorToken : undefined);
+  const apiKey = serviceKey || anonKey;
+  if (!authToken || !apiKey) return false;
   try {
     const res = await fetch(
       `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
       {
         method: 'PATCH',
         headers: {
-          Authorization: `Bearer ${serviceKey}`,
-          apikey: serviceKey,
+          Authorization: `Bearer ${authToken}`,
+          apikey: apiKey,
           'Content-Type': 'application/json',
           Prefer: 'return=minimal',
         },
@@ -983,10 +987,15 @@ export default async function handler(
         );
 
         if (isLateCancel) {
-          await patchSupabaseProfileServer(profile.id, {
-            late_cancels: profile.lateCancels + 1,
-            join_cooldown_until: cooldownUntil,
-          });
+          await patchSupabaseProfileServer(
+            profile.id,
+            {
+              late_cancels: profile.lateCancels + 1,
+              join_cooldown_until: cooldownUntil,
+            },
+            token,
+            profile.id
+          );
         }
 
         const leaveMsg = me.isHost && newHostName
@@ -1305,12 +1314,17 @@ export default async function handler(
           await Promise.all(
             participantIds.map((uid) => {
               const pRow = profMap.get(uid);
-              return patchSupabaseProfileServer(uid, {
-                rides_completed: Number(pRow?.rides_completed ?? 0) + 1,
-                total_saved_rm: Number(
-                  (Number(pRow?.total_saved_rm ?? 0) + savingsPerRider).toFixed(2)
-                ),
-              });
+              return patchSupabaseProfileServer(
+                uid,
+                {
+                  rides_completed: Number(pRow?.rides_completed ?? 0) + 1,
+                  total_saved_rm: Number(
+                    (Number(pRow?.total_saved_rm ?? 0) + savingsPerRider).toFixed(2)
+                  ),
+                },
+                token,
+                profile.id
+              );
             })
           );
         }
@@ -1490,10 +1504,17 @@ export default async function handler(
         return sendJson(res, 400, { error: `Unknown rides action: ${String(body.action)}` });
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'MongoDB rides request failed.';
-    if (message === 'MONGODB_NOT_CONFIGURED') {
+    const rawMessage = err instanceof Error ? err.message : 'MongoDB rides request failed.';
+    if (rawMessage === 'MONGODB_NOT_CONFIGURED') {
       return sendJson(res, 503, { error: 'MONGODB_NOT_CONFIGURED' });
     }
-    return sendJson(res, 500, { error: message });
+    if (/SSL alert number 80|tlsv1 alert internal error/i.test(rawMessage)) {
+      globalMongo.__fairshareMongoPromise = undefined;
+      return sendJson(res, 503, {
+        error:
+          'MongoDB Atlas blocked this server IP (TLS alert 80). Allow 0.0.0.0/0 in Atlas Network Access.',
+      });
+    }
+    return sendJson(res, 500, { error: rawMessage });
   }
 }

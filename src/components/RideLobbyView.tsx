@@ -29,7 +29,6 @@ import {
   Sparkles,
   UserCheck,
   UserMinus,
-  UserPlus,
   Wallet,
 } from 'lucide-react';
 import {
@@ -130,7 +129,6 @@ export function RideLobbyView({
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [sharingLiveLink, setSharingLiveLink] = useState(false);
   const [showExtraBooking, setShowExtraBooking] = useState(false);
-  const [simulating, setSimulating] = useState(false);
 
   const fareProofInputId = useId();
   const bookingProofInputId = useId();
@@ -198,7 +196,6 @@ export function RideLobbyView({
   const breakdown = calculateFareBreakdown(displayLobby);
   const stepIdx = getStepIndex(lobby.status);
   const seatsLeft = Math.max(0, lobby.maxSeats - displayParticipants.length);
-  const isDemo = !dataService.isLiveMode();
 
   const flashNotice = (msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
     notifyInApp({ tone, title: msg });
@@ -627,21 +624,8 @@ export function RideLobbyView({
     }
   };
 
-  const handleSimulateJoin = async () => {
-    setSimulating(true);
-    try {
-      const name = await dataService.simulateDemoRiderJoin(lobby.id);
-      if (name) {
-        await onRefresh();
-        flashNotice(`${name} joined your Grab ride!`);
-      }
-    } finally {
-      setSimulating(false);
-    }
-  };
-
   const splitSummaryText = [
-    `FairShare Grab Split (#${lobby.shortCode})`,
+    `FairShare ${provider.name} Split (#${lobby.shortCode})`,
     `Route: ${route.pickup} → ${route.dropoff}`,
     `Total Fare: ${formatRm(breakdown.totalFare)} ÷ ${breakdown.currentRiders} riders = ${formatRm(breakdown.perPersonCurrent)} each`,
     hostParticipant?.paymentHandle
@@ -1409,26 +1393,6 @@ export function RideLobbyView({
                   Seats lock once booked · Late cancels after Ready trigger a 15-min cooldown tied to TP ID
                 </span>
               </div>
-            )}
-
-            {/* Demo simulator button */}
-            {isDemo && seatsLeft > 0 && ['open', 'ready'].includes(lobby.status) && (
-              <button
-                type="button"
-                disabled={simulating}
-                onClick={handleSimulateJoin}
-                className="w-full py-2.5 px-3 rounded-2xl text-xs font-bold border border-dashed flex items-center justify-center gap-1.5 cursor-pointer"
-                style={{
-                  borderColor: 'var(--brand)',
-                  color: 'var(--brand)',
-                  backgroundColor: 'var(--brand-soft)',
-                }}
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                {simulating
-                  ? 'Matching rider...'
-                  : 'Demo: Simulate APU Student Joining Seat'}
-              </button>
             )}
           </section>
 

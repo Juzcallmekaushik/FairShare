@@ -41,7 +41,7 @@ import {
   type BusStopAlertPayload,
   type StoredStopDwell,
 } from './lib/stopProximityAlerts';
-import { needsOnboarding } from './lib/utils';
+import { calculateFareBreakdown, needsOnboarding } from './lib/utils';
 import { runViewTransition, type TransitionDirection } from './lib/viewTransition';
 import type {
   CreateLobbyInput,
@@ -439,6 +439,32 @@ export function App() {
       setLobbies(nextLobbies);
       setReports(nextReports);
       setFareQuotes(nextQuotes);
+
+      // Keep the signed-in student's Trips & Saved stats synced with completed MongoDB rides
+      const myCompleted = nextLobbies.filter(
+        (l) => l.status === 'completed' && l.participants.some((p) => p.userId === userId)
+      );
+      if (myCompleted.length > 0) {
+        const computedSaved = Number(
+          myCompleted
+            .reduce((sum, l) => sum + calculateFareBreakdown(l).savingsCurrent, 0)
+            .toFixed(2)
+        );
+        setUser((prev) => {
+          if (!prev || prev.id !== userId) return prev;
+          const nextTrips = Math.max(prev.ridesCompleted ?? 0, myCompleted.length);
+          const nextSaved = Math.max(prev.totalSavedRm ?? 0, computedSaved);
+          if (nextTrips === prev.ridesCompleted && nextSaved === prev.totalSavedRm) {
+            return prev;
+          }
+          void dataService.syncProfileRideStats(userId, nextTrips, nextSaved);
+          return {
+            ...prev,
+            ridesCompleted: nextTrips,
+            totalSavedRm: nextSaved,
+          };
+        });
+      }
 
       if (currentLobbyId) {
         const matchedLobby = nextLobbies.find((l) => l.id === currentLobbyId);
@@ -844,13 +870,6 @@ export function App() {
     setActiveLobbyId(null);
     setTab('stops');
     navigate('/', { replace: true });
-  };
-
-  const handleResetDemo = () => {
-    dataService.resetDemoData();
-    setActiveLobbyId(null);
-    void refreshData();
-    showToast('Demo lobbies reset to fresh sample data.');
   };
 
   const myActiveCount = useMemo(() => {
@@ -1359,6 +1378,7 @@ export function App() {
               {tab === 'profile' && (
                 <ProfileView
                   profile={user}
+                  lobbies={lobbies}
                   theme={theme}
                   onChangeTheme={setTheme}
                   onProfileUpdated={(next) => {
@@ -1366,7 +1386,6 @@ export function App() {
                     void refreshData();
                   }}
                   onSignOut={handleSignOut}
-                  onResetDemo={handleResetDemo}
                   stopAlertsEnabled={stopAlertsEnabled}
                   notificationPermission={notificationPermission}
                   locationAlertStatus={locationAlertStatus}

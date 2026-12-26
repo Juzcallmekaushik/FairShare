@@ -46,8 +46,8 @@ const FAQ_ITEMS = [
     a: 'Only verified Asia Pacific University (APU) students with an @mail.apu.edu.my or @apu.edu.my email and a TP0XXXXX student ID. Every rider’s TP badge is visible in the lobby so you always know who you are sharing with.',
   },
   {
-    q: 'How does FairShare split the Grab fare?',
-    a: 'One student in your lobby books the car in the official Grab app using our preset pickup coordinates, then enters the final receipt fare and any tolls. FairShare splits the total evenly per rider and shares the booker’s DuitNow or Touch ’n Go handle for instant transfer.',
+    q: 'How does FairShare split the ride fare?',
+    a: 'One student in your lobby books the car in Grab, Bolt, inDrive, AirAsia Move, or Maxim using our preset pickup coordinates, then uploads a fresh screenshot of the fare and adds any tolls. FairShare locks the verified total, splits it evenly per rider, and shares the booker’s DuitNow or Touch ’n Go QR for instant transfer.',
   },
   {
     q: 'What if our lobby doesn’t fill all 4 or 6 seats?',
@@ -58,12 +58,12 @@ const FAQ_ITEMS = [
     a: 'Verified female students can enable Ladies-Only when creating a lobby so only fellow female APU students can view and claim open seats — ideal for late labs, evening exams, or rainy nights.',
   },
   {
-    q: 'How do riders coordinate before booking the Grab?',
-    a: 'Every lobby includes live group chat with one-tap bus-stop check-ins like “I’m at the bus shelter now” and “Ready to book”, plus exact pickup landmark notes so everyone meets at the same spot before the Grab is called.',
+    q: 'How do riders coordinate before booking the ride?',
+    a: 'Every lobby includes live group chat (keeping phone numbers private) with one-tap bus-stop check-ins like “I’m at the bus shelter now” and “Happy to book now”, plus exact pickup landmark notes so everyone meets at the same spot.',
   },
   {
     q: 'Why is FairShare mobile-only, and can I install it?',
-    a: 'FairShare is built to be used right at the bus stop — scanning seat QR codes, checking live bus delays, and handing off straight into Grab. Open it on your phone and choose “Add to Home Screen” in Safari or Chrome to install it like an app.',
+    a: 'FairShare is built to be used right at the bus stop — scanning seat QR codes, checking live bus delays, and handing off straight into your ride app. Open it on your phone and choose “Add to Home Screen” in Safari or Chrome to install it like an app.',
   },
 ] as const;
 
@@ -71,7 +71,7 @@ const STEPS = [
   {
     num: '01',
     title: 'Pick your stop & check bus pulse',
-    desc: 'Choose from 10 preset stops — APU Main Entrance, Parkhill, Fortune Park, One South, COG, Endah, Pavilion BJ, Bukit Jalil LRT, Pinnacle Sri Petaling, or another spot nearby — and see live bus delays.',
+    desc: 'Choose from Bukit Jalil LRT, Parkhill, Fortune Park, One South, COG, M Vertica, The Harmony, Endah, Pavilion BJ, Pinnacle Sri Petaling, or a custom map pin — and see live bus delays.',
     Icon: Bus,
   },
   {
@@ -82,8 +82,8 @@ const STEPS = [
   },
   {
     num: '03',
-    title: 'Book Grab, auto-split & settle',
-    desc: 'Launch Grab with preset Bukit Jalil ↔ APU pickup pins, log the actual fare + tolls, and let FairShare divide it cleanly with DuitNow / Touch ’n Go settlement tracking.',
+    title: 'Book, auto-split & settle via QR',
+    desc: 'Compare Grab, Bolt, inDrive, AirAsia Move & Maxim, launch with preset pickup pins, lock the verified screenshot fare + tolls, and settle cleanly via DuitNow / Touch ’n Go QR.',
     Icon: Wallet,
   },
 ] as const;
@@ -91,7 +91,7 @@ const STEPS = [
 const FEATURES = [
   {
     title: 'APU Student-Only Verification',
-    desc: 'Restricted to @mail.apu.edu.my / @apu.edu.my emails and TP0XXXXX IDs. Check your co-riders’ verified TP badges before stepping into the car.',
+    desc: 'Restricted to @mail.apu.edu.my / @apu.edu.my emails, TP0XXXXX IDs, and a one-time live face check (photo never stored). Phone numbers stay private.',
     Icon: GraduationCap,
     accent: 'brand',
   },
@@ -102,8 +102,8 @@ const FEATURES = [
     accent: 'rose',
   },
   {
-    title: 'Live Bus-Delay Pulse',
-    desc: 'One tap to flag packed queues, 20+ minute shuttle waits, or smooth service so everyone at the stop knows when it’s smarter to pool a Grab.',
+    title: 'Live Bus-Delay Pulse & Alerts',
+    desc: 'One tap to flag packed queues, delayed shuttles, or no bus — plus optional phone notifications if you’re stuck waiting at a stop.',
     Icon: Bus,
     accent: 'amber',
   },
@@ -114,14 +114,14 @@ const FEATURES = [
     accent: 'brand',
   },
   {
-    title: 'Grab Handoff & Smart Splitter',
-    desc: 'Preset GPS coordinates open Grab faster, while the built-in calculator splits base fare + tolls per seat and tracks paid checkmarks via DuitNow / TnG.',
+    title: '5-App Compare & Smart Splitter',
+    desc: 'Compare Grab, Bolt, inDrive, AirAsia Move & Maxim fares, lock prices from live screenshots, split fare + tolls per seat, and track DuitNow / TnG receipts.',
     Icon: Wallet,
     accent: 'brand',
   },
   {
-    title: 'Real-Time Chat & Mobile PWA',
-    desc: 'Coordinate with one-tap chips like “I’m at the bus shelter now” or “Paid via DuitNow!” inside a lightweight, dark-mode-ready PWA.',
+    title: 'Private Group Chat & Mobile PWA',
+    desc: 'Coordinate with one-tap bus-stop chips inside a lightweight, dark-mode-ready PWA — lobby chat clears automatically once your ride completes.',
     Icon: MessageSquareText,
     accent: 'brand',
   },
@@ -1479,6 +1479,15 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
                 {item.label}
               </a>
             ))}
+            <a
+              href="https://www.instagram.com/fairshare_apu/"
+              target="_blank"
+              rel="noreferrer"
+              className="no-underline hover:underline"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              @fairshare_apu
+            </a>
             {isMobile ? (
               <a
                 href="/login"

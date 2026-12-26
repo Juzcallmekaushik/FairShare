@@ -1,6 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from './supabase';
-import { createInitialDemoState, DEMO_BOT_STUDENTS } from './demoSeed';
+import { createInitialDemoState } from './demoSeed';
 import { getRideProvider, normalizeRideProvider } from '../data/providers';
 import { cleanupLobbyMedia, uploadFairShareMedia } from './mediaService';
 import { mongoRidesGet, mongoRidesPost, mongoRidesPublicGet } from './mongoRidesClient';
@@ -501,6 +501,37 @@ export const dataService = {
 
     if (error) throw new Error(error.message);
     return mapProfile(data as DbProfile);
+  },
+
+  async syncProfileRideStats(
+    userId: string,
+    ridesCompleted: number,
+    totalSavedRm: number
+  ): Promise<void> {
+    const safeTrips = Math.max(0, Math.floor(ridesCompleted));
+    const safeSaved = Math.max(0, Number(totalSavedRm.toFixed(2)));
+    if (!this.isLiveMode() || !supabase) {
+      const current = loadDemoUser();
+      if (current && current.id === userId) {
+        saveDemoUser({
+          ...current,
+          ridesCompleted: Math.max(current.ridesCompleted, safeTrips),
+          totalSavedRm: Math.max(current.totalSavedRm, safeSaved),
+        });
+      }
+      return;
+    }
+    try {
+      await supabase
+        .from('profiles')
+        .update({
+          rides_completed: safeTrips,
+          total_saved_rm: safeSaved,
+        })
+        .eq('id', userId);
+    } catch {
+      // Best-effort sync
+    }
   },
 
   async fetchLobbies(): Promise<RideLobby[]> {
@@ -2333,83 +2364,6 @@ export const dataService = {
       status,
     });
     if (error) throw new Error(error.message);
-  },
-
-  /** Demo-only helper so testers can see a car fill up to 4 seats live */
-  async simulateDemoRiderJoin(lobbyId: string): Promise<string | null> {
-    if (this.isLiveMode()) return null;
-    const store = loadDemoStore();
-    const lobby = store.lobbies.find((l) => l.id === lobbyId);
-    if (!lobby) return null;
-    if (lobby.participants.length >= lobby.maxSeats) return null;
-
-    const existingIds = new Set(lobby.participants.map((p) => p.userId));
-    const candidate = DEMO_BOT_STUDENTS.find(
-      (s) =>
-        !existingIds.has(s.id) &&
-        (lobby.genderPreference !== 'ladies_only' || s.gender === 'female')
-    );
-    if (!candidate) return null;
-
-    const now = new Date().toISOString();
-    lobby.participants.push({
-      id: `part-sim-${Date.now()}`,
-      lobbyId: lobby.id,
-      userId: candidate.id,
-      fullName: candidate.fullName,
-      tpNumber: candidate.tpNumber,
-      gender: candidate.gender,
-      photoVerified: false,
-      phoneNumber: '',
-      paymentHandle: candidate.paymentHandle,
-      isHost: false,
-      isReady: true,
-      hasPaid: false,
-      ridesCompleted: candidate.ridesCompleted,
-      lateCancels: candidate.lateCancels ?? 0,
-      unpaidFlags: candidate.unpaidFlags ?? 0,
-      unpaidFlagged: false,
-      hasSelfieBadge: true,
-      joinedAt: now,
-    });
-
-    if (lobby.participants.length === lobby.maxSeats && lobby.status === 'open') {
-      lobby.status = 'ready';
-    }
-
-    store.messages[lobby.id] = [
-      ...(store.messages[lobby.id] ?? []),
-      {
-        id: `msg-sim-${Date.now()}`,
-        lobbyId: lobby.id,
-        userId: null,
-        senderName: 'FairShare',
-        body: `${candidate.fullName} (${candidate.tpNumber}) joined seat #${lobby.participants.length}.`,
-        isSystem: true,
-        createdAt: now,
-      },
-      {
-        id: `msg-sim-hi-${Date.now() + 1}`,
-        lobbyId: lobby.id,
-        userId: candidate.id,
-        senderName: candidate.fullName,
-        body:
-          lobby.participants.length === lobby.maxSeats
-            ? "Just grabbed the last seat! I'm right here at the stop, ready to book 🙌"
-            : "Hey everyone! Walking to the meeting point now, I'm ready.",
-        isSystem: false,
-        createdAt: new Date(Date.now() + 200).toISOString(),
-      },
-    ];
-
-    saveDemoStore(store);
-    return candidate.fullName;
-  },
-
-  resetDemoData(): void {
-    if (this.isLiveMode()) return;
-    const seeded = createInitialDemoState();
-    saveDemoStore(seeded);
   },
 
   subscribeRealtime(onUpdate: () => void): () => void {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, Share2 } from 'lucide-react';
+import { getRideProvider } from '../data/providers';
 import { buildShareUrl, formatRm, calculateFareBreakdown, getRouteEndpoints } from '../lib/utils';
 import { BrandMark } from './BrandMark';
 import { ModalDialog } from './ModalDialog';
@@ -57,12 +58,14 @@ export function QrShareModal({ open, onClose, lobby }: QrShareModalProps) {
     }
   };
 
+  const provider = getRideProvider(lobby.rideProvider);
+
   const handleNativeShare = async () => {
     if (navigator.share) {
       try {
         await navigator.share({
-          title: `Join my FairShare Grab (${route.pickup} → ${route.dropoff})`,
-          text: `${seatsLeft} seat${seatsLeft === 1 ? '' : 's'} left! Split Grab ~${formatRm(breakdown.perPersonFull)}/pax. Code: ${lobby.shortCode}`,
+          title: `Join my FairShare ${provider.name} (${route.pickup} → ${route.dropoff})`,
+          text: `${seatsLeft} seat${seatsLeft === 1 ? '' : 's'} left! Split ${provider.name} ~${formatRm(breakdown.perPersonFull)}/pax. Code: ${lobby.shortCode}`,
           url: shareUrl,
         });
       } catch {
@@ -77,7 +80,7 @@ export function QrShareModal({ open, onClose, lobby }: QrShareModalProps) {
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="Scan to Join This Grab"
+      title={`Scan to Join This ${provider.name}`}
       subtitle="Show this QR to APU students waiting beside you"
     >
       <div className="text-center space-y-4">

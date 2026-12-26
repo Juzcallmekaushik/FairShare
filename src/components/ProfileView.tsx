@@ -28,6 +28,7 @@ import {
 } from '../lib/qrVerification';
 import type { BrowserNotificationPermission } from '../lib/stopProximityAlerts';
 import {
+  calculateFareBreakdown,
   formatMalaysiaPhone,
   formatRm,
   getRiderReliability,
@@ -36,15 +37,15 @@ import {
   isValidMalaysiaPhone,
 } from '../lib/utils';
 import { RiderAvatar } from './RiderAvatar';
-import type { StudentProfile, ThemePreference } from '../types';
+import type { RideLobby, StudentProfile, ThemePreference } from '../types';
 
 interface ProfileViewProps {
   profile: StudentProfile;
+  lobbies?: RideLobby[];
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onProfileUpdated: (next: StudentProfile) => void;
   onSignOut: () => void;
-  onResetDemo?: () => void;
   stopAlertsEnabled?: boolean;
   notificationPermission?: BrowserNotificationPermission;
   locationAlertStatus?: 'idle' | 'watching' | 'denied' | 'unsupported';
@@ -53,6 +54,7 @@ interface ProfileViewProps {
 
 export function ProfileView({
   profile,
+  lobbies = [],
   theme,
   onChangeTheme,
   onProfileUpdated,
@@ -76,7 +78,19 @@ export function ProfileView({
   const selfiePopoverRef = useRef<HTMLDivElement>(null);
   const tierPopoverRef = useRef<HTMLDivElement>(null);
   const hasSelfieBadge = isPhotoVerified(profile.photoVerified);
-  const reliability = getRiderReliability(profile);
+  const completedLobbies = lobbies.filter(
+    (l) => l.status === 'completed' && l.participants.some((p) => p.userId === profile.id)
+  );
+  const computedSavedRm = completedLobbies.reduce(
+    (sum, lobby) => sum + calculateFareBreakdown(lobby).savingsCurrent,
+    0
+  );
+  const displaySavedRm = Math.max(profile.totalSavedRm ?? 0, computedSavedRm);
+  const displayTrips = Math.max(profile.ridesCompleted ?? 0, completedLobbies.length);
+  const reliability = getRiderReliability({
+    ...profile,
+    ridesCompleted: displayTrips,
+  });
 
   const positionPopoverFallback = (
     triggerEl: HTMLButtonElement,
@@ -329,7 +343,7 @@ export function ProfileView({
               Saved
             </div>
             <div className="fs-pass-stat-value font-black font-mono-num mt-0.5 leading-tight text-white">
-              {formatRm(profile.totalSavedRm)}
+              {formatRm(displaySavedRm)}
             </div>
           </div>
           <div className="fs-pass-stat text-center">
@@ -337,7 +351,7 @@ export function ProfileView({
               Trips
             </div>
             <div className="fs-pass-stat-value font-black font-mono-num mt-0.5 leading-tight text-white">
-              {profile.ridesCompleted}
+              {displayTrips}
             </div>
           </div>
           <div className="fs-pass-stat text-center">

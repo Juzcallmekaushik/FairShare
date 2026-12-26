@@ -133,16 +133,16 @@ export function InAppNotificationHost() {
             )}
           </span>
 
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 overflow-hidden">
             <div
-              className="text-xs font-extrabold leading-snug"
+              className="text-xs font-extrabold leading-snug break-words [overflow-wrap:anywhere]"
               style={{ color: tone === 'error' ? 'var(--danger)' : 'var(--text-primary)' }}
             >
               {active.title}
             </div>
             {active.message && (
               <p
-                className="text-[11px] m-0 mt-0.5 leading-snug"
+                className="text-[11px] m-0 mt-0.5 leading-snug break-words [overflow-wrap:anywhere]"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {active.message}
