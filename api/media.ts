@@ -142,29 +142,36 @@ async function verifySupabaseUser(authHeader?: string): Promise<VerifiedMediaUse
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { id?: string; email?: string };
-    const email = (data.email || '').trim().toLowerCase();
-    if (!data.id || !isVerifiedApuEmail(email)) return null;
-
-    let photoVerified = false;
-    try {
-      const profileRes = await fetch(
-        `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(data.id)}&select=photo_verified`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            apikey: supabaseKey,
-          },
-        }
-      );
-      if (profileRes.ok) {
-        const rows = (await profileRes.json()) as Array<{ photo_verified?: boolean }>;
-        photoVerified = Boolean(rows?.[0]?.photo_verified);
-      }
-    } catch {
-      // Fail closed on photoVerified
+    const authEmail = (data.email || '').trim().toLowerCase();
+    if (!data.id || !/^[^@\s]+@(mail\.)?apu\.edu\.my$/i.test(authEmail) || !isVerifiedApuEmail(authEmail)) {
+      return null;
     }
 
-    return { id: data.id, email, photoVerified };
+    const profileRes = await fetch(
+      `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(data.id)}&select=email,photo_verified`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          apikey: supabaseKey,
+        },
+      }
+    );
+    if (!profileRes.ok) return null;
+
+    const rows = (await profileRes.json()) as Array<{ email?: string; photo_verified?: boolean }>;
+    const row = rows?.[0];
+    if (!row) return null;
+
+    const profileEmail = String(row.email ?? '').trim().toLowerCase();
+    if (!/^[^@\s]+@(mail\.)?apu\.edu\.my$/i.test(profileEmail) || !isVerifiedApuEmail(profileEmail)) {
+      return null;
+    }
+
+    return {
+      id: data.id,
+      email: profileEmail,
+      photoVerified: Boolean(row.photo_verified),
+    };
   } catch {
     return null;
   }
@@ -400,6 +407,14 @@ export default async function handler(
     return sendSecureJson(res, parsed.status, { error: parsed.error });
   }
   const body = parsed.data;
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    typeof body.action !== 'string' ||
+    (body.lobbyId !== undefined && typeof body.lobbyId !== 'string')
+  ) {
+    return sendSecureJson(res, 400, { error: 'Invalid request payload.' });
+  }
 
   // 1) Upload a temporary ride screenshot / receipt or permanent host DuitNow QR to Contentful
   if (body.action === 'upload') {

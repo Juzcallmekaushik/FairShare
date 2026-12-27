@@ -373,12 +373,14 @@ async function verifySupabaseProfile(authHeader?: string): Promise<{
       }
     );
 
-    const rows = profRes.ok ? ((await profRes.json()) as Record<string, unknown>[]) : [];
+    if (!profRes.ok) return null;
+    const rows = (await profRes.json()) as Record<string, unknown>[];
     const row = rows[0];
-    const meta = authUser.user_metadata ?? {};
-    const email = String(row?.email ?? authUser.email ?? '').trim().toLowerCase();
-    // Enforce APU student domain server-side (cannot be bypassed by forging requests)
-    if (!isVerifiedApuEmail(email)) {
+    if (!row) return null;
+
+    const email = String(row.email ?? '').trim().toLowerCase();
+    // Enforce APU student domain server-side on the persisted profile row
+    if (!/^[^@\s]+@(mail\.)?apu\.edu\.my$/i.test(email) || !isVerifiedApuEmail(email)) {
       return null;
     }
     const tpFromEmail = email.split('@')[0]?.toUpperCase() || 'TP000000';
@@ -388,19 +390,19 @@ async function verifySupabaseProfile(authHeader?: string): Promise<{
       profile: {
         id: authUser.id,
         email,
-        fullName: String(row?.full_name ?? meta.full_name ?? 'APU Student'),
-        tpNumber: String(row?.tp_number ?? meta.tp_number ?? tpFromEmail),
-        gender: (String(row?.gender ?? meta.gender ?? 'prefer_not') as Gender) || 'prefer_not',
+        fullName: String(row.full_name ?? 'APU Student'),
+        tpNumber: String(row.tp_number ?? tpFromEmail),
+        gender: (String(row.gender ?? 'prefer_not') as Gender) || 'prefer_not',
         photoVerified: isPhotoVerifiedValue(
-          (row?.photo_verified as boolean | string | undefined) ??
-            (row?.avatar_url as string | undefined)
+          (row.photo_verified as boolean | string | undefined) ??
+            (row.avatar_url as string | undefined)
         ),
-        paymentHandle: String(row?.payment_handle ?? ''),
-        ridesCompleted: Number(row?.rides_completed ?? 0),
-        totalSavedRm: Number(row?.total_saved_rm ?? 0),
-        lateCancels: Number(row?.late_cancels ?? 0),
-        unpaidFlags: Number(row?.unpaid_flags ?? 0),
-        joinCooldownUntil: row?.join_cooldown_until ? String(row.join_cooldown_until) : null,
+        paymentHandle: String(row.payment_handle ?? ''),
+        ridesCompleted: Number(row.rides_completed ?? 0),
+        totalSavedRm: Number(row.total_saved_rm ?? 0),
+        lateCancels: Number(row.late_cancels ?? 0),
+        unpaidFlags: Number(row.unpaid_flags ?? 0),
+        joinCooldownUntil: row.join_cooldown_until ? String(row.join_cooldown_until) : null,
       },
     };
   } catch {
@@ -918,8 +920,9 @@ export default async function handler(
           }));
         return sendJson(res, 200, { lobbies });
       } catch (err) {
+        console.error('[FairShare] public-open error:', err);
         return sendJson(res, 500, {
-          error: err instanceof Error ? err.message : 'Failed to load public lobbies.',
+          error: 'Failed to load public lobbies.',
         });
       }
     }
@@ -958,8 +961,9 @@ export default async function handler(
         }));
         return sendJson(res, 200, { stats });
       } catch (err) {
+        console.error('[FairShare] fare-stats error:', err);
         return sendJson(res, 500, {
-          error: err instanceof Error ? err.message : 'Failed to load fare stats.',
+          error: 'Failed to load fare stats.',
         });
       }
     }
@@ -1129,6 +1133,46 @@ export default async function handler(
       return sendJson(res, parsedBody.status, { error: parsedBody.error });
     }
     const body = parsedBody.data;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.action !== 'string') {
+      return sendJson(res, 400, { error: 'Invalid request payload.' });
+    }
+    if (
+      (body.lobbyId !== undefined && typeof body.lobbyId !== 'string') ||
+      (body.targetUserId !== undefined && typeof body.targetUserId !== 'string') ||
+      (body.stopId !== undefined && typeof body.stopId !== 'string') ||
+      (body.direction !== undefined && typeof body.direction !== 'string') ||
+      (body.receiptUrl !== undefined && typeof body.receiptUrl !== 'string') ||
+      (body.reason !== undefined && typeof body.reason !== 'string') ||
+      (body.pulseStatus !== undefined && typeof body.pulseStatus !== 'string') ||
+      (body.field !== undefined && typeof body.field !== 'string') ||
+      (body.value !== undefined && typeof body.value !== 'boolean') ||
+      (body.amountRm !== undefined && typeof body.amountRm !== 'number') ||
+      (body.input !== undefined && (typeof body.input !== 'object' || body.input === null || Array.isArray(body.input))) ||
+      (body.updates !== undefined && (typeof body.updates !== 'object' || body.updates === null || Array.isArray(body.updates))) ||
+      (body.quote !== undefined && (typeof body.quote !== 'object' || body.quote === null || Array.isArray(body.quote))) ||
+      (body.payload !== undefined && (typeof body.payload !== 'object' || body.payload === null || Array.isArray(body.payload)))
+    ) {
+      return sendJson(res, 400, { error: 'Invalid field type in request payload.' });
+    }
+
+    if (body.action === 'create') {
+      const createRate = checkRateLimit(`rides:create:${profile.id}`, 5, 60_000);
+      if (!createRate.allowed) {
+        res.setHeader('Retry-After', String(createRate.retryAfterSec));
+        return sendJson(res, 429, {
+          error: `You're creating rides too fast. Wait ${createRate.retryAfterSec}s and try again.`,
+        });
+      }
+    } else if (body.action === 'join' || body.action === 'leave') {
+      const memberRate = checkRateLimit(`rides:membership:${profile.id}`, 12, 60_000);
+      if (!memberRate.allowed) {
+        res.setHeader('Retry-After', String(memberRate.retryAfterSec));
+        return sendJson(res, 429, {
+          error: `Too many join/leave attempts. Wait ${memberRate.retryAfterSec}s and try again.`,
+        });
+      }
+    }
+
     const nowIso = new Date().toISOString();
 
     // Server-side onboarding & live selfie gate: nobody can bypass face verification via direct API calls
@@ -1770,6 +1814,7 @@ export default async function handler(
             col.deleteOne({ _id: lobbyId }),
             purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
             purgeSupabaseLobbyMessages(lobbyId, token),
+            deleteSupabaseLobbyMembers(lobbyId),
           ]);
           return sendMutated(
             {
@@ -2129,17 +2174,18 @@ export default async function handler(
         return sendJson(res, 400, { error: `Unknown rides action: ${String(body.action)}` });
     }
   } catch (err) {
-    const rawMessage = err instanceof Error ? err.message : 'MongoDB rides request failed.';
+    const rawMessage = err instanceof Error ? err.message : '';
     if (rawMessage === 'MONGODB_NOT_CONFIGURED') {
       return sendJson(res, 503, { error: 'MONGODB_NOT_CONFIGURED' });
     }
     if (/SSL alert number 80|tlsv1 alert internal error/i.test(rawMessage)) {
       globalMongo.__fairshareMongoPromise = undefined;
+      console.error('[FairShare] MongoDB TLS alert 80:', err);
       return sendJson(res, 503, {
-        error:
-          'MongoDB Atlas blocked this server IP (TLS alert 80). Allow 0.0.0.0/0 in Atlas Network Access.',
+        error: 'Ride database connection was blocked. Please try again shortly.',
       });
     }
-    return sendJson(res, 500, { error: rawMessage });
+    console.error('[FairShare] /api/rides error:', err);
+    return sendJson(res, 500, { error: 'Something went wrong processing your ride request.' });
   }
 }
