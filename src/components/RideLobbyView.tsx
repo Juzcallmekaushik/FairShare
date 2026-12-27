@@ -30,6 +30,7 @@ import {
   UserCheck,
   UserMinus,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   buildProviderBookingLink,
@@ -43,6 +44,11 @@ import {
   analyzeFareScreenshot,
 } from '../lib/fareVerification';
 import { notifyInApp } from '../lib/inAppNotification';
+import {
+  getMobileNotificationPermission,
+  requestMobileNotificationPermission,
+  type MobileNotificationPermission,
+} from '../lib/mobileNotification';
 import { analyzePaymentReceipt } from '../lib/paymentReceiptVerification';
 import { findLatestSharedRide, parseSharedRideText } from '../lib/rideShareLink';
 import {
@@ -137,6 +143,10 @@ export function RideLobbyView({
   const [sendingReminder, setSendingReminder] = useState(false);
   const [actionBusyRiderId, setActionBusyRiderId] = useState<string | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<MobileNotificationPermission>(() =>
+    getMobileNotificationPermission()
+  );
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(false);
 
   // Host booking / fare editor state
   const [providerInput, setProviderInput] = useState<RideProvider>(lobby.rideProvider ?? 'grab');
@@ -282,7 +292,7 @@ export function RideLobbyView({
   const stepIdx = getStepIndex(lobby.status);
   const seatsLeft = Math.max(0, lobby.maxSeats - displayParticipants.length);
 
-  const flashNotice = (msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
+  const flashNotice = (msg: string, tone: 'info' | 'success' | 'warning' | 'error' = 'info') => {
     notifyInApp({ tone, title: msg });
   };
 
@@ -842,6 +852,64 @@ export function RideLobbyView({
 
       {activeTab === 'ride' || isRideEnded ? (
         <div className="p-4 pb-10 space-y-4">
+          {myParticipant &&
+            !isRideEnded &&
+            notifPerm === 'default' &&
+            !notifBannerDismissed && (
+              <div
+                className="rounded-2xl px-3.5 py-2.5 border flex items-center justify-between gap-2.5"
+                style={{
+                  backgroundColor: 'var(--brand-soft)',
+                  borderColor: 'color-mix(in srgb, var(--brand) 28%, var(--border-subtle))',
+                }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand)' }}
+                    aria-hidden="true"
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+                      Get phone alerts for driver &amp; chat updates
+                    </div>
+                    <div className="text-[10.5px] leading-tight mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      Notifies you when riders join or your Grab is booked.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await requestMobileNotificationPermission();
+                      setNotifPerm(next);
+                      if (next === 'granted') {
+                        flashNotice('Phone notifications enabled for ride & chat updates!', 'success');
+                      } else if (next === 'denied') {
+                        flashNotice('Notifications blocked in browser settings.', 'warning');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-white border-0 cursor-pointer"
+                    style={{ backgroundColor: 'var(--brand)' }}
+                  >
+                    Enable
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifBannerDismissed(true)}
+                    aria-label="Dismiss phone alerts prompt"
+                    className="w-6 h-6 rounded-lg flex items-center justify-center border-0 bg-transparent cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
           {/* Status Stepper */}
           <div
             className="rounded-3xl p-4 border"

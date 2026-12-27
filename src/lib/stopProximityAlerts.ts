@@ -1,4 +1,8 @@
 import { APU_CAMPUS, BUKIT_JALIL_STOPS, getStopById } from '../data/stops';
+import {
+  dispatchMobileNotification,
+  getMobileNotificationPermission,
+} from './mobileNotification';
 import type { Direction, RideLobby, StopPulseStatus, StopReport, StudentProfile } from '../types';
 
 export const PROXIMITY_RADIUS_METERS = 350;
@@ -84,10 +88,7 @@ export interface BusStopAlertPayload {
 }
 
 export function getNotificationPermissionState(): BrowserNotificationPermission {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
-    return 'unsupported';
-  }
-  return Notification.permission;
+  return getMobileNotificationPermission();
 }
 
 export function loadStopAlertsEnabled(): boolean {
@@ -376,46 +377,11 @@ export async function dispatchBusStopNotification(
   payload: BusStopAlertPayload,
   onWindowClick?: () => void
 ): Promise<'sw' | 'window' | 'in_app_only'> {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
-    return 'in_app_only';
-  }
-  if (Notification.permission !== 'granted') {
-    return 'in_app_only';
-  }
-
-  const options: NotificationOptions = {
+  return dispatchMobileNotification({
+    title: payload.title,
     body: payload.body,
-    icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
     tag: `fairshare-stop-${payload.stopId}-${payload.direction}-${payload.alertNumber}`,
-    data: { url: payload.targetUrl },
-  };
-
-  if ('serviceWorker' in navigator) {
-    try {
-      const reg =
-        (await Promise.race([
-          navigator.serviceWorker.ready,
-          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 2000)),
-        ])) ?? (await navigator.serviceWorker.getRegistration());
-      if (reg && 'showNotification' in reg) {
-        await reg.showNotification(payload.title, options);
-        return 'sw';
-      }
-    } catch {
-      // Fallback to direct Notification API
-    }
-  }
-
-  try {
-    const n = new Notification(payload.title, options);
-    n.onclick = () => {
-      window.focus();
-      onWindowClick?.();
-      n.close();
-    };
-    return 'window';
-  } catch {
-    return 'in_app_only';
-  }
+    url: payload.targetUrl,
+    onWindowClick,
+  });
 }

@@ -572,24 +572,16 @@ export const dataService = {
         grab_car_model,
         grab_eta_mins,
         created_at,
-        ride_participants (
-          id,
-          lobby_id,
-          user_id,
-          is_host,
-          is_ready,
-          has_paid,
-          unpaid_flagged,
-          joined_at,
-          profiles (
-            full_name,
-            tp_number,
-            gender,
-            rides_completed,
-            late_cancels,
-            unpaid_flags
+          ride_participants (
+            id,
+            lobby_id,
+            user_id,
+            is_host,
+            is_ready,
+            has_paid,
+            unpaid_flagged,
+            joined_at
           )
-        )
       `
       )
       .in('status', ['open', 'ready', 'booked', 'on_the_way', 'completed'])
@@ -631,13 +623,7 @@ export const dataService = {
             is_host,
             is_ready,
             has_paid,
-            joined_at,
-            profiles (
-              full_name,
-              tp_number,
-              gender,
-              rides_completed
-            )
+            joined_at
           )
         `
         )
@@ -650,30 +636,56 @@ export const dataService = {
 
     if (error) throw new Error(error.message);
 
+    const participantUserIds = Array.from(
+      new Set(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (data ?? []).flatMap((row: any) =>
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (row.ride_participants ?? []).map((p: any) => p.user_id).filter(Boolean)
+        )
+      )
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const publicProfilesById = new Map<string, any>();
+    if (participantUserIds.length > 0) {
+      const { data: pubRows } = await supabase
+        .from('profiles_public')
+        .select(
+          'id, full_name, tp_number, gender, photo_verified, rides_completed, late_cancels, unpaid_flags'
+        )
+        .in('id', participantUserIds);
+      for (const pr of pubRows ?? []) {
+        publicProfilesById.set(pr.id, pr);
+      }
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return (data ?? []).map((row: any): RideLobby => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const participants: RideParticipant[] = (row.ride_participants ?? []).map((p: any) => ({
-        id: p.id,
-        lobbyId: p.lobby_id,
-        userId: p.user_id,
-        fullName: p.profiles?.full_name ?? 'APU Student',
-        tpNumber: p.profiles?.tp_number ?? 'TP000000',
-        gender: p.profiles?.gender ?? 'prefer_not',
-        photoVerified: false,
-        // Phone numbers are strictly private and never exposed to other riders
-        phoneNumber: '',
-        paymentHandle: '',
-        isHost: Boolean(p.is_host),
-        isReady: Boolean(p.is_ready),
-        hasPaid: Boolean(p.has_paid),
-        paymentReceiptUrl: '',
-        ridesCompleted: Number(p.profiles?.rides_completed ?? 0),
-        lateCancels: Number(p.profiles?.late_cancels ?? 0),
-        unpaidFlags: Number(p.profiles?.unpaid_flags ?? 0),
-        unpaidFlagged: Boolean(p.unpaid_flagged),
-        joinedAt: p.joined_at,
-      }));
+      const participants: RideParticipant[] = (row.ride_participants ?? []).map((p: any) => {
+        const prof = publicProfilesById.get(p.user_id);
+        return {
+          id: p.id,
+          lobbyId: p.lobby_id,
+          userId: p.user_id,
+          fullName: prof?.full_name ?? 'APU Student',
+          tpNumber: prof?.tp_number ?? 'TP000000',
+          gender: prof?.gender ?? 'prefer_not',
+          photoVerified: Boolean(prof?.photo_verified),
+          // Phone numbers are strictly private and never exposed to other riders
+          phoneNumber: '',
+          paymentHandle: '',
+          isHost: Boolean(p.is_host),
+          isReady: Boolean(p.is_ready),
+          hasPaid: Boolean(p.has_paid),
+          paymentReceiptUrl: '',
+          ridesCompleted: Number(prof?.rides_completed ?? 0),
+          lateCancels: Number(prof?.late_cancels ?? 0),
+          unpaidFlags: Number(prof?.unpaid_flags ?? 0),
+          unpaidFlagged: Boolean(p.unpaid_flagged),
+          joinedAt: p.joined_at,
+        };
+      });
       participants.sort((a, b) => Number(b.isHost) - Number(a.isHost));
 
       return {
@@ -765,7 +777,7 @@ export const dataService = {
       throw err;
     }
 
-    // Try selecting with optional payment_receipt_url, avatar_url & last_activity_at; gracefully fall back if not yet migrated
+    // Try selecting with optional payment_receipt_url & last_activity_at; gracefully fall back if not yet migrated
     let queryRes = await supabase
       .from('ride_lobbies')
       .select(
@@ -776,11 +788,7 @@ export const dataService = {
         ride_participants (
           user_id,
           is_host,
-          payment_receipt_url,
-          profiles (
-            payment_handle,
-            photo_verified
-          )
+          payment_receipt_url
         )
       `
       )
@@ -796,10 +804,7 @@ export const dataService = {
           host_id,
           ride_participants (
             user_id,
-            is_host,
-            profiles (
-              payment_handle
-            )
+            is_host
           )
         `
         )
@@ -818,17 +823,43 @@ export const dataService = {
       };
     }
 
+    const mediaUserIds = Array.from(
+      new Set(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (row.ride_participants ?? []).map((p: any) => p.user_id).filter(Boolean)
+      )
+    );
+    const verifiedById = new Map<string, boolean>();
+    if (mediaUserIds.length > 0) {
+      const { data: pubRows } = await supabase
+        .from('profiles_public')
+        .select('id, photo_verified')
+        .in('id', mediaUserIds);
+      for (const pr of pubRows ?? []) {
+        verifiedById.set(pr.id, Boolean(pr.photo_verified));
+      }
+    }
+
     let hostPaymentHandle = '';
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user?.id && session.user.id === row.host_id) {
+      const { data: ownHost } = await supabase
+        .from('profiles')
+        .select('payment_handle')
+        .eq('id', session.user.id)
+        .maybeSingle();
+      hostPaymentHandle = ownHost?.payment_handle ?? '';
+    }
+
     const receiptsByUserId: Record<string, string> = {};
     const selfieVerifiedByUserId: Record<string, boolean> = {};
     for (const p of row.ride_participants ?? []) {
-      if (p.is_host || p.user_id === row.host_id) {
-        hostPaymentHandle = p.profiles?.payment_handle ?? '';
-      }
       if (p.payment_receipt_url) {
         receiptsByUserId[p.user_id] = p.payment_receipt_url;
       }
-      if (isPhotoVerified(p.profiles?.photo_verified ?? p.profiles?.avatar_url)) {
+      if (verifiedById.get(p.user_id)) {
         selfieVerifiedByUserId[p.user_id] = true;
       }
     }

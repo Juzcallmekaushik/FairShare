@@ -479,16 +479,16 @@ async function insertSupabaseSystemMessage(
   lobbyId: string,
   body: string,
   actorId: string | null,
-  userToken: string
+  _userToken?: string
 ): Promise<void> {
-  const { url, anonKey, serviceKey } = getSupabaseEnv();
-  if (!url || !anonKey || !body.trim()) return;
+  const { url, serviceKey } = getSupabaseEnv();
+  if (!url || !serviceKey || !body.trim()) return;
   try {
     await fetch(`${url}/rest/v1/ride_messages`, {
       method: 'POST',
       headers: {
-        Authorization: serviceKey ? `Bearer ${serviceKey}` : `Bearer ${userToken}`,
-        apikey: serviceKey || anonKey,
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
         'Content-Type': 'application/json',
         Prefer: 'return=minimal',
       },
@@ -502,6 +502,48 @@ async function insertSupabaseSystemMessage(
     });
   } catch {
     // Non-fatal if chat insert fails
+  }
+}
+
+async function upsertSupabaseLobbyMember(lobbyId: string, userId: string): Promise<void> {
+  const { url, serviceKey } = getSupabaseEnv();
+  if (!url || !serviceKey || !lobbyId || !userId) return;
+  try {
+    await fetch(`${url}/rest/v1/lobby_members`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=ignore-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        lobby_id: lobbyId,
+        user_id: userId,
+      }),
+    });
+  } catch {
+    // Best-effort membership sync
+  }
+}
+
+async function deleteSupabaseLobbyMembers(lobbyId: string, userId?: string): Promise<void> {
+  const { url, serviceKey } = getSupabaseEnv();
+  if (!url || !serviceKey || !lobbyId) return;
+  try {
+    const filter = userId
+      ? `lobby_id=eq.${encodeURIComponent(lobbyId)}&user_id=eq.${encodeURIComponent(userId)}`
+      : `lobby_id=eq.${encodeURIComponent(lobbyId)}`;
+    await fetch(`${url}/rest/v1/lobby_members?${filter}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+        Prefer: 'return=minimal',
+      },
+    });
+  } catch {
+    // Best-effort membership sync
   }
 }
 
@@ -1000,6 +1042,13 @@ export default async function handler(
           return sendJson(res, 404, { error: 'Ride lobby not found.' });
         }
 
+        const isMember =
+          lobby.hostId === profile.id ||
+          lobby.participants.some((p) => p.userId === profile.id);
+        if (!isMember) {
+          return sendJson(res, 403, { error: 'You are not a participant of this ride.' });
+        }
+
         const participantIds = lobby.participants.map((p) => p.userId);
         const liveProfiles = await fetchSupabaseProfilesByIds(participantIds, token);
 
@@ -1189,12 +1238,15 @@ export default async function handler(
 
         await col.insertOne(doc);
 
-        await insertSupabaseSystemMessage(
-          id,
-          `${profile.fullName} opened a ${PROVIDER_NAMES[provider]} (${maxSeats}-seater) lobby with verified fare proof (RM ${doc.estimatedFareRm.toFixed(2)}).`,
-          profile.id,
-          token
-        );
+        await Promise.all([
+          upsertSupabaseLobbyMember(id, profile.id),
+          insertSupabaseSystemMessage(
+            id,
+            `${profile.fullName} opened a ${PROVIDER_NAMES[provider]} (${maxSeats}-seater) lobby with verified fare proof (RM ${doc.estimatedFareRm.toFixed(2)}).`,
+            profile.id,
+            token
+          ),
+        ]);
 
         return sendMutated({ lobby: stripHeavyLobbyFields(doc) }, id);
       }
@@ -1279,12 +1331,15 @@ export default async function handler(
           return sendJson(res, 409, { error: 'This ride lobby is already full.' });
         }
 
-        await insertSupabaseSystemMessage(
-          lobbyId,
-          `${profile.fullName} (${profile.tpNumber}) joined the ride.`,
-          profile.id,
-          token
-        );
+        await Promise.all([
+          upsertSupabaseLobbyMember(lobbyId, profile.id),
+          insertSupabaseSystemMessage(
+            lobbyId,
+            `${profile.fullName} (${profile.tpNumber}) joined the ride.`,
+            profile.id,
+            token
+          ),
+        ]);
 
         return sendMutated({ ok: true, lobby: stripHeavyLobbyFields(updated) }, lobbyId);
       }
@@ -1311,6 +1366,7 @@ export default async function handler(
             col.deleteOne({ _id: lobbyId }),
             purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
             purgeSupabaseLobbyMessages(lobbyId, token),
+            deleteSupabaseLobbyMembers(lobbyId),
           ]);
           return sendMutated({ outcome: 'cancelled', lateCancel: false }, lobbyId);
         }
@@ -1360,7 +1416,10 @@ export default async function handler(
           : isLateCancel
             ? `${profile.fullName} left after marking Ready (15-min cooldown applied).`
             : `${profile.fullName} left the ride lobby.`;
-        await insertSupabaseSystemMessage(lobbyId, leaveMsg, null, token);
+        await Promise.all([
+          deleteSupabaseLobbyMembers(lobbyId, profile.id),
+          insertSupabaseSystemMessage(lobbyId, leaveMsg, null, token),
+        ]);
 
         return sendMutated(
           {
@@ -1410,12 +1469,15 @@ export default async function handler(
         }
 
         const firstName = target.fullName.split(' ')[0];
-        await insertSupabaseSystemMessage(
-          lobbyId,
-          `Host removed ${firstName} to keep the ride moving.`,
-          profile.id,
-          token
-        );
+        await Promise.all([
+          deleteSupabaseLobbyMembers(lobbyId, targetUserId),
+          insertSupabaseSystemMessage(
+            lobbyId,
+            `Host removed ${firstName} to keep the ride moving.`,
+            profile.id,
+            token
+          ),
+        ]);
 
         return sendMutated({ ok: true });
       }
@@ -2057,6 +2119,7 @@ export default async function handler(
           col.deleteOne({ _id: lobbyId }),
           purgeContentfulLobbyAssets(lobbyId, collectLobbyMediaUrls(lobby)),
           purgeSupabaseLobbyMessages(lobbyId, token),
+          deleteSupabaseLobbyMembers(lobbyId),
         ]);
 
         return sendMutated({ ok: true });

@@ -16,7 +16,8 @@ import { RiderAvatar } from './components/RiderAvatar';
 import { StopFeedView } from './components/StopFeedView';
 import { useIsMobileDevice } from './hooks/useIsMobileDevice';
 import { dataService } from './lib/dataService';
-import { notifyInApp } from './lib/inAppNotification';
+import { notifyInApp, type InAppNotifTone } from './lib/inAppNotification';
+import { dispatchMobileNotification } from './lib/mobileNotification';
 import {
   buildLobbyActivitySignature,
   evaluateLobbyInactivity,
@@ -418,9 +419,12 @@ export function App() {
     }
   }, [isLoginRoute, isOnboardingRoute, isAppRoute]);
 
-  const showToast = useCallback((msg: string) => {
-    notifyInApp({ tone: 'info', title: msg });
-  }, []);
+  const showToast = useCallback(
+    (msg: string, tone: InAppNotifTone = 'info', message?: string) => {
+      notifyInApp({ tone, title: msg, message });
+    },
+    []
+  );
 
   // Redirect guards & ?join=CODE deep link routing
   useEffect(() => {
@@ -502,6 +506,184 @@ export function App() {
   activeLobbyIdRef.current = activeLobbyId;
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+
+  const prevLobbiesMapRef = useRef<Map<string, RideLobby> | null>(null);
+  const prevMessageIdsRef = useRef<Set<string> | null>(null);
+  const prevMessagesLobbyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    prevLobbiesMapRef.current = null;
+    prevMessageIdsRef.current = null;
+    prevMessagesLobbyRef.current = null;
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !lobbiesLoaded) return;
+
+    const myCurrentLobbies = lobbies.filter((l) =>
+      l.participants.some((p) => p.userId === userId)
+    );
+    const nextMap = new Map(myCurrentLobbies.map((l) => [l.id, l]));
+    const prevMap = prevLobbiesMapRef.current;
+    prevLobbiesMapRef.current = nextMap;
+
+    if (!prevMap) return;
+
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+
+    for (const curr of myCurrentLobbies) {
+      const prev = prevMap.get(curr.id);
+      if (!prev) continue;
+
+      const isViewingLobby = activeLobbyIdRef.current === curr.id;
+      const lobbyUrl = `/app?lobby=${encodeURIComponent(curr.id)}`;
+      const openAction = !isViewingLobby
+        ? { label: 'Open Ride', onClick: () => openLobby(curr.id) }
+        : undefined;
+
+      // 1. Participant joins / leaves
+      const prevIds = new Set(prev.participants.map((p) => p.userId));
+      const currIds = new Set(curr.participants.map((p) => p.userId));
+
+      for (const p of curr.participants) {
+        if (!prevIds.has(p.userId) && p.userId !== userId) {
+          const isFull = curr.participants.length >= curr.maxSeats;
+          const title = isFull
+            ? `Ride #${curr.shortCode} is full!`
+            : `${p.fullName.split(' ')[0]} joined #${curr.shortCode}`;
+          const body = `${curr.participants.length}/${curr.maxSeats} seats filled${isFull ? ' — ready to book!' : '.'}`;
+          notifyInApp({
+            tone: isFull ? 'success' : 'info',
+            title,
+            message: body,
+            action: openAction,
+          });
+          if (isHidden || isFull) {
+            void dispatchMobileNotification({
+              title,
+              body,
+              tag: `fairshare-ride-${curr.id}-join-${curr.participants.length}`,
+              url: lobbyUrl,
+              renotify: true,
+            });
+          }
+        }
+      }
+
+      for (const p of prev.participants) {
+        if (!currIds.has(p.userId) && p.userId !== userId) {
+          const title = `${p.fullName.split(' ')[0]} left #${curr.shortCode}`;
+          const body = `${curr.participants.length}/${curr.maxSeats} seats filled.`;
+          notifyInApp({ tone: 'warning', title, message: body, action: openAction });
+          if (isHidden) {
+            void dispatchMobileNotification({
+              title,
+              body,
+              tag: `fairshare-ride-${curr.id}-leave`,
+              url: lobbyUrl,
+            });
+          }
+        }
+      }
+
+      // 2. Ride status transitions (notify co-riders, or everyone on cancellation)
+      if (prev.status !== curr.status) {
+        const isHost = curr.hostId === userId;
+        if (!isHost || curr.status === 'cancelled') {
+          let title = '';
+          let body = '';
+          let tone: InAppNotifTone = 'info';
+
+          if (curr.status === 'booked') {
+            tone = 'success';
+            title = `Driver booked for #${curr.shortCode}!`;
+            const details = [curr.grabCarModel, curr.grabPlate, curr.grabEtaMins ? `${curr.grabEtaMins}m ETA` : '']
+              .filter(Boolean)
+              .join(' · ');
+            body = details || 'Check the lobby for pickup details.';
+          } else if (curr.status === 'on_the_way') {
+            tone = 'success';
+            title = `Ride #${curr.shortCode} is on the way!`;
+            body = 'Meet your co-riders at the pickup point.';
+          } else if (curr.status === 'completed') {
+            tone = 'success';
+            title = `Ride #${curr.shortCode} completed`;
+            body = 'Thanks for sharing with FairShare!';
+          } else if (curr.status === 'cancelled') {
+            tone = 'warning';
+            title = `Ride #${curr.shortCode} was cancelled`;
+            body = 'You can join or open another lobby nearby.';
+          }
+
+          if (title) {
+            notifyInApp({ tone, title, message: body, action: openAction });
+            if (isHidden || curr.status === 'booked' || curr.status === 'on_the_way') {
+              void dispatchMobileNotification({
+                title,
+                body,
+                tag: `fairshare-ride-${curr.id}-status-${curr.status}`,
+                url: lobbyUrl,
+                renotify: true,
+              });
+            }
+          }
+        }
+      }
+
+      // 3. Payment confirmed for current user
+      const prevMe = prev.participants.find((p) => p.userId === userId);
+      const currMe = curr.participants.find((p) => p.userId === userId);
+      if (prevMe && currMe && !prevMe.hasPaid && currMe.hasPaid) {
+        const title = `Payment confirmed for #${curr.shortCode}`;
+        const body = 'The host marked your share as paid.';
+        notifyInApp({ tone: 'success', title, message: body, action: openAction });
+        if (isHidden) {
+          void dispatchMobileNotification({
+            title,
+            body,
+            tag: `fairshare-ride-${curr.id}-paid`,
+            url: lobbyUrl,
+          });
+        }
+      }
+    }
+  }, [lobbies, lobbiesLoaded, userId, openLobby]);
+
+  useEffect(() => {
+    if (!userId || !activeLobbyId) {
+      prevMessageIdsRef.current = null;
+      prevMessagesLobbyRef.current = null;
+      return;
+    }
+    if (prevMessagesLobbyRef.current !== activeLobbyId) {
+      prevMessagesLobbyRef.current = activeLobbyId;
+      prevMessageIdsRef.current = new Set(activeMessages.map((m) => m.id));
+      return;
+    }
+    const prevIds = prevMessageIdsRef.current ?? new Set<string>();
+    const newMsgs = activeMessages.filter((m) => !prevIds.has(m.id));
+    prevMessageIdsRef.current = new Set(activeMessages.map((m) => m.id));
+
+    if (newMsgs.length === 0) return;
+
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (!isHidden) return;
+
+    const lobby = lobbies.find((l) => l.id === activeLobbyId);
+    const shortCode = lobby?.shortCode ?? 'Ride';
+    const lastIncoming = [...newMsgs]
+      .reverse()
+      .find((m) => m.userId !== userId && !m.isSystem);
+    if (!lastIncoming) return;
+
+    void dispatchMobileNotification({
+      title: `${lastIncoming.senderName.split(' ')[0]} in #${shortCode}`,
+      body: lastIncoming.body,
+      tag: `fairshare-chat-${activeLobbyId}`,
+      url: `/app?lobby=${encodeURIComponent(activeLobbyId)}`,
+      renotify: true,
+    });
+  }, [activeMessages, activeLobbyId, lobbies, userId]);
 
   const refreshData = useCallback(async () => {
     if (!userId) return;
@@ -839,7 +1021,15 @@ export function App() {
             setDismissedExtendId(null);
           }
           await refreshData();
-          showToast(`Ride #${lobby.shortCode} cancelled due to inactivity.`);
+          showToast(`Ride #${lobby.shortCode} cancelled due to inactivity.`, 'warning');
+          if (typeof document !== 'undefined' && document.hidden) {
+            void dispatchMobileNotification({
+              title: `Ride #${lobby.shortCode} cancelled`,
+              body: 'Auto-cancelled after 15 mins of inactivity.',
+              tag: `fairshare-ride-${lobby.id}-expired`,
+              url: '/app',
+            });
+          }
         } catch {
           autoCancellingIdsRef.current.delete(lobby.id);
         }
@@ -1411,7 +1601,11 @@ export function App() {
                 showToast(`Welcome, ${profile.fullName.split(' ')[0]}! Complete your quick rider setup.`);
               } else {
                 navigate('/app');
-                showToast(`Welcome back, ${profile.fullName.split(' ')[0]}!`);
+                showToast(
+                  `Welcome back, ${profile.fullName.split(' ')[0]}!`,
+                  'success',
+                  'Ready to share a campus ride.'
+                );
               }
             }}
             pendingJoinCode={pendingJoinCode}

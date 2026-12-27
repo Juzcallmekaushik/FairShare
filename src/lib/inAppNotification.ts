@@ -1,10 +1,16 @@
-export type InAppNotifTone = 'error' | 'success' | 'info';
+export type InAppNotifTone = 'error' | 'success' | 'info' | 'warning';
+
+export interface InAppNotificationAction {
+  label: string;
+  onClick: () => void;
+}
 
 export interface InAppNotificationInput {
   tone?: InAppNotifTone;
   title: string;
   message?: string;
   durationMs?: number;
+  action?: InAppNotificationAction;
 }
 
 export interface InAppNotification {
@@ -13,6 +19,7 @@ export interface InAppNotification {
   title: string;
   message?: string;
   durationMs: number;
+  action?: InAppNotificationAction;
 }
 
 type Listener = (notif: InAppNotification) => void;
@@ -29,7 +36,13 @@ export function notifyInApp(input: InAppNotificationInput | string): void {
 
   const tone: InAppNotifTone = normalized.tone ?? 'info';
   const defaultDuration =
-    tone === 'error' ? 5600 : normalized.message ? 4200 : 3200;
+    tone === 'error'
+      ? 5600
+      : normalized.action
+        ? 5200
+        : normalized.message
+          ? 4400
+          : 3400;
 
   const payload: InAppNotification = {
     id: nextNotifId++,
@@ -37,6 +50,7 @@ export function notifyInApp(input: InAppNotificationInput | string): void {
     title: normalized.title,
     message: normalized.message,
     durationMs: normalized.durationMs ?? defaultDuration,
+    action: normalized.action,
   };
 
   for (const listener of listeners) {

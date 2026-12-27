@@ -36,7 +36,14 @@ alter table public.profiles
   add column if not exists unpaid_flags integer not null default 0,
   add column if not exists join_cooldown_until timestamptz;
 
--- 2. Live Lobby Group Chat Messages (auto-deleted when a ride completes or is cancelled)
+-- 2. Mirrored Lobby Membership (synced from MongoDB ride_lobbies by /api/rides)
+create table if not exists public.lobby_members (
+  lobby_id uuid not null,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  primary key (lobby_id, user_id)
+);
+
+-- 3. Live Lobby Group Chat Messages (auto-deleted when a ride completes or is cancelled)
 create table if not exists public.ride_messages (
   id uuid primary key default gen_random_uuid(),
   lobby_id uuid not null,
@@ -58,23 +65,35 @@ create index if not exists idx_ride_messages_lobby
 
 grant usage on schema public to anon, authenticated;
 grant select, insert, update on public.profiles to authenticated;
+grant select on public.lobby_members to authenticated;
 grant select, insert, delete on public.ride_messages to authenticated;
 grant all on all tables in schema public to service_role;
+grant all on public.lobby_members to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
+
+-- Public-safe profile view (excludes private phone_number and payment_handle)
+create or replace view public.profiles_public as
+  select id, full_name, tp_number, gender, photo_verified, rides_completed,
+         total_saved_rm, late_cancels, unpaid_flags
+  from public.profiles;
+grant select on public.profiles_public to authenticated;
 
 -- ============================================================================
 -- Row Level Security (RLS)
 -- ============================================================================
 
 alter table public.profiles enable row level security;
+alter table public.lobby_members enable row level security;
 alter table public.ride_messages enable row level security;
 
--- Profiles: verified APU students can read fellow student badges; edit own only
+-- Profiles: users can view and edit only their own full profile;
+-- fellow students read non-sensitive fields via public.profiles_public
 drop policy if exists "Authenticated APU users can view profiles" on public.profiles;
-create policy "Authenticated APU users can view profiles"
+drop policy if exists "Users can view own full profile" on public.profiles;
+create policy "Users can view own full profile"
   on public.profiles for select
   to authenticated
-  using (true);
+  using (auth.uid() = id);
 
 drop policy if exists "Users can create own profile" on public.profiles;
 create policy "Users can create own profile"
@@ -89,24 +108,43 @@ create policy "Users can update own profile"
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
+-- Lobby Members: users can see only their own membership rows
+drop policy if exists "Members can see their own membership rows" on public.lobby_members;
+create policy "Members can see their own membership rows"
+  on public.lobby_members for select
+  to authenticated
+  using (auth.uid() = user_id);
+
 -- Ride Messages: live chat for MongoDB-hosted lobbies (purged automatically when ride ends)
 drop policy if exists "Lobby participants can read messages" on public.ride_messages;
 create policy "Lobby participants can read messages"
   on public.ride_messages for select
   to authenticated
-  using (true);
+  using (exists (
+    select 1 from public.lobby_members m
+    where m.lobby_id = ride_messages.lobby_id and m.user_id = auth.uid()
+  ));
 
 drop policy if exists "Lobby participants can send messages" on public.ride_messages;
 create policy "Lobby participants can send messages"
   on public.ride_messages for insert
   to authenticated
-  with check (auth.uid() = user_id or is_system = true);
+  with check (
+    auth.uid() = user_id and is_system = false
+    and exists (
+      select 1 from public.lobby_members m
+      where m.lobby_id = ride_messages.lobby_id and m.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "Hosts can purge messages when ride ends" on public.ride_messages;
 create policy "Hosts can purge messages when ride ends"
   on public.ride_messages for delete
   to authenticated
-  using (true);
+  using (exists (
+    select 1 from public.lobby_members m
+    where m.lobby_id = ride_messages.lobby_id and m.user_id = auth.uid()
+  ));
 
 -- ============================================================================
 -- Enable Supabase Realtime ONLY on Live Group Chat
