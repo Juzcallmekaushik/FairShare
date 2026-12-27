@@ -41,7 +41,7 @@ import {
   type BusStopAlertPayload,
   type StoredStopDwell,
 } from './lib/stopProximityAlerts';
-import { calculateFareBreakdown, needsOnboarding } from './lib/utils';
+import { getCompletedTripSettlement, needsOnboarding } from './lib/utils';
 import { runViewTransition, type TransitionDirection } from './lib/viewTransition';
 import type {
   CreateLobbyInput,
@@ -522,28 +522,41 @@ export function App() {
       setReports(nextReports);
       setFareQuotes(nextQuotes);
 
-      // Keep the signed-in student's Trips & Saved stats synced with completed MongoDB rides
+      // Keep the signed-in student's Trips, Saved, & Unpaid status synced with completed MongoDB rides
       const myCompleted = nextLobbies.filter(
         (l) => l.status === 'completed' && l.participants.some((p) => p.userId === userId)
       );
       if (myCompleted.length > 0) {
+        const settlements = myCompleted.map((l) => getCompletedTripSettlement(l, userId));
+        const settledTripsCount = settlements.filter((s) => !s.userUnpaid).length;
+        const unpaidTripsCount = settlements.filter((s) => s.userUnpaid).length;
         const computedSaved = Number(
-          myCompleted
-            .reduce((sum, l) => sum + calculateFareBreakdown(l).savingsCurrent, 0)
-            .toFixed(2)
+          settlements.reduce((sum, s) => sum + s.realizedSavedRm, 0).toFixed(2)
         );
         setUser((prev) => {
           if (!prev || prev.id !== userId) return prev;
-          const nextTrips = Math.max(prev.ridesCompleted ?? 0, myCompleted.length);
-          const nextSaved = Math.max(prev.totalSavedRm ?? 0, computedSaved);
-          if (nextTrips === prev.ridesCompleted && nextSaved === prev.totalSavedRm) {
+          const nextTrips = Math.max(prev.ridesCompleted ?? 0, settledTripsCount);
+          const nextSaved = computedSaved;
+          const nextUnpaidFlags = Math.max(prev.unpaidFlags ?? 0, unpaidTripsCount);
+          if (
+            nextTrips === prev.ridesCompleted &&
+            nextSaved === prev.totalSavedRm &&
+            nextUnpaidFlags === (prev.unpaidFlags ?? 0)
+          ) {
             return prev;
           }
-          void dataService.syncProfileRideStats(userId, nextTrips, nextSaved);
+          if (nextTrips > (prev.ridesCompleted ?? 0) || nextSaved > (prev.totalSavedRm ?? 0)) {
+            void dataService.syncProfileRideStats(
+              userId,
+              nextTrips,
+              Math.max(prev.totalSavedRm ?? 0, nextSaved)
+            );
+          }
           return {
             ...prev,
             ridesCompleted: nextTrips,
             totalSavedRm: nextSaved,
+            unpaidFlags: nextUnpaidFlags,
           };
         });
       }

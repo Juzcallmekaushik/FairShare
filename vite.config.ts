@@ -121,6 +121,9 @@ export default defineConfig({
       },
     }),
   ],
+  optimizeDeps: {
+    include: ['tesseract.js'],
+  },
   build: {
     target: 'esnext',
     rollupOptions: {

@@ -480,3 +480,85 @@ export function compressFareScreenshot(
 ): Promise<string> {
   return compressQrImage(file, maxDimension, quality);
 }
+
+export interface CompletedTripSettlement {
+  isHost: boolean;
+  /** True when the current user is a co-rider who has NOT paid yet */
+  userUnpaid: boolean;
+  /** True when the current user's seat was explicitly flagged unpaid */
+  userFlagged: boolean;
+  /** Number of co-riders still unpaid on this trip */
+  unpaidCoRiderCount: number;
+  /** Number of co-riders who have paid */
+  paidCoRiderCount: number;
+  /** Total co-riders (excluding host) */
+  totalCoRiders: number;
+  /** True when every co-rider has paid (or solo ride) */
+  allSettled: boolean;
+  /** Exact per-person split */
+  perPerson: number;
+  /** Total fare including tolls */
+  totalFare: number;
+  /** Amount still owed (for host: unpaid co-riders * perPerson; for unpaid rider: perPerson) */
+  owedRm: number;
+  /** Actual amount this user has paid out of pocket after confirmed reimbursements */
+  netPaidRm: number;
+  /** Real realized savings (0 if unpaid rider, or only confirmed co-rider reimbursements for host) */
+  realizedSavedRm: number;
+}
+
+/**
+ * Computes honest settlement & savings numbers for a completed ride
+ * so unpaid rides never display as "Paid" or inflate saved totals.
+ */
+export function getCompletedTripSettlement(
+  lobby: RideLobby,
+  userId: string
+): CompletedTripSettlement {
+  const breakdown = calculateFareBreakdown(lobby);
+  const me = lobby.participants.find((p) => p.userId === userId);
+  const isHost = lobby.hostId === userId || Boolean(me?.isHost);
+  const coRiders = lobby.participants.filter((p) => !p.isHost);
+  const unpaidCoRiders = coRiders.filter((p) => !p.hasPaid);
+  const paidCoRiders = coRiders.filter((p) => p.hasPaid);
+  const allSettled = unpaidCoRiders.length === 0;
+  const userUnpaid = !isHost && Boolean(me) && !me!.hasPaid;
+  const userFlagged = !isHost && Boolean(me?.unpaidFlagged);
+
+  const perPerson = Number(breakdown.perPersonCurrent.toFixed(2));
+  const totalFare = Number(breakdown.totalFare.toFixed(2));
+
+  let owedRm = 0;
+  let netPaidRm = perPerson;
+  let realizedSavedRm = 0;
+
+  if (isHost) {
+    const collectedRm = Number((paidCoRiders.length * perPerson).toFixed(2));
+    owedRm = Number((unpaidCoRiders.length * perPerson).toFixed(2));
+    netPaidRm = Math.max(0, Number((totalFare - collectedRm).toFixed(2)));
+    realizedSavedRm = Math.max(0, collectedRm);
+  } else if (userUnpaid) {
+    owedRm = perPerson;
+    netPaidRm = 0;
+    realizedSavedRm = 0;
+  } else {
+    owedRm = 0;
+    netPaidRm = perPerson;
+    realizedSavedRm = Math.max(0, Number((totalFare - perPerson).toFixed(2)));
+  }
+
+  return {
+    isHost,
+    userUnpaid,
+    userFlagged,
+    unpaidCoRiderCount: unpaidCoRiders.length,
+    paidCoRiderCount: paidCoRiders.length,
+    totalCoRiders: coRiders.length,
+    allSettled,
+    perPerson,
+    totalFare,
+    owedRm,
+    netPaidRm,
+    realizedSavedRm,
+  };
+}

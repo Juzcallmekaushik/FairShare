@@ -30,9 +30,9 @@ import {
 } from '../lib/qrVerification';
 import type { BrowserNotificationPermission } from '../lib/stopProximityAlerts';
 import {
-  calculateFareBreakdown,
   formatMalaysiaPhone,
   formatRm,
+  getCompletedTripSettlement,
   getRiderReliability,
   isPaymentQrImage,
   isPhotoVerified,
@@ -83,15 +83,19 @@ export function ProfileView({
   const completedLobbies = lobbies.filter(
     (l) => l.status === 'completed' && l.participants.some((p) => p.userId === profile.id)
   );
-  const computedSavedRm = completedLobbies.reduce(
-    (sum, lobby) => sum + calculateFareBreakdown(lobby).savingsCurrent,
-    0
+  const completedSettlements = completedLobbies.map((lobby) =>
+    getCompletedTripSettlement(lobby, profile.id)
   );
-  const displaySavedRm = Math.max(profile.totalSavedRm ?? 0, computedSavedRm);
-  const displayTrips = Math.max(profile.ridesCompleted ?? 0, completedLobbies.length);
+  const computedSavedRm = completedSettlements.reduce((sum, s) => sum + s.realizedSavedRm, 0);
+  const settledTripsCount = completedSettlements.filter((s) => !s.userUnpaid).length;
+  const mongoUnpaidCount = completedSettlements.filter((s) => s.userUnpaid).length;
+  const effectiveUnpaidFlags = Math.max(profile.unpaidFlags ?? 0, mongoUnpaidCount);
+  const displaySavedRm = computedSavedRm;
+  const displayTrips = Math.max(profile.ridesCompleted ?? 0, settledTripsCount);
   const reliability = getRiderReliability({
     ...profile,
     ridesCompleted: displayTrips,
+    unpaidFlags: effectiveUnpaidFlags,
   });
 
   const positionPopoverFallback = (

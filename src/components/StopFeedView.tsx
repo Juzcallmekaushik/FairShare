@@ -204,11 +204,27 @@ export function StopFeedView({
       ? customSpot.name.trim()
       : selectedStop.shortName;
 
+  const myUnpaidLobby = useMemo(
+    () =>
+      lobbies.find(
+        (l) =>
+          l.status === 'completed' &&
+          l.participants.some((p) => p.userId === currentUser.id && !p.isHost && !p.hasPaid)
+      ) ?? null,
+    [lobbies, currentUser.id]
+  );
+  const myActiveHostedLobby = useMemo(
+    () => activeLobbies.find((l) => l.hostId === currentUser.id) ?? null,
+    [activeLobbies, currentUser.id]
+  );
+
   const joinCooldownUntil = getActiveJoinCooldownUntil(currentUser);
   const joinCooldownMins = joinCooldownUntil
     ? Math.max(1, Math.ceil((joinCooldownUntil - clockTick) / 60_000))
     : 0;
-  const hasUnpaidFlag = (currentUser.unpaidFlags ?? 0) > 0;
+  const hasUnpaidFlag = (currentUser.unpaidFlags ?? 0) > 0 || Boolean(myUnpaidLobby);
+  const isAccountRestricted = hasUnpaidFlag || joinCooldownMins > 0;
+  const canStartRide = !isAccountRestricted && !myActiveHostedLobby;
 
   return (
     <div className="px-4 pt-2.5 pb-28 space-y-3">
@@ -219,7 +235,7 @@ export function StopFeedView({
       {(hasUnpaidFlag || joinCooldownMins > 0) && (
         <div
           role="alert"
-          className="rounded-2xl p-3.5 border flex items-start gap-2.5 text-xs"
+          className="rounded-2xl p-3.5 border flex items-center justify-between gap-2.5 text-xs"
           style={{
             backgroundColor: hasUnpaidFlag ? 'var(--danger-soft)' : 'var(--amber-soft)',
             borderColor: hasUnpaidFlag
@@ -228,20 +244,32 @@ export function StopFeedView({
             color: hasUnpaidFlag ? 'var(--danger)' : 'var(--amber)',
           }}
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="leading-snug">
-            {hasUnpaidFlag ? (
-              <>
-                <strong>Unpaid fare report on your account.</strong> Settle your pending ride
-                split and upload your receipt to unlock joining new rides.
-              </>
-            ) : (
-              <>
-                <strong>Late-cancel cooldown active ({joinCooldownMins}m left).</strong> You left a
-                lobby after marking Ready — you can join a new ride once the cooldown ends.
-              </>
-            )}
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="leading-snug min-w-0">
+              {hasUnpaidFlag ? (
+                <>
+                  <strong>Account restricted — unpaid ride.</strong> Settle your pending split and
+                  upload your receipt to unlock new rides.
+                </>
+              ) : (
+                <>
+                  <strong>Late-cancel cooldown active ({joinCooldownMins}m left).</strong> You left a
+                  lobby after marking Ready — you can join a new ride once the cooldown ends.
+                </>
+              )}
+            </div>
           </div>
+          {hasUnpaidFlag && myUnpaidLobby && (
+            <button
+              type="button"
+              onClick={() => onOpenLobby(myUnpaidLobby)}
+              className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold border-0 cursor-pointer shrink-0 whitespace-nowrap fs-focus-ring"
+              style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
+            >
+              Settle
+            </button>
+          )}
         </div>
       )}
 
@@ -735,20 +763,22 @@ export function StopFeedView({
           </div>
         )}
 
-        {/* Primary CTA cleanly docked inside Stop Card (zero overlap with Ride Cards) */}
-        <button
-          type="button"
-          onClick={onOpenCreate}
-          className="w-full py-2.5 px-4 rounded-xl text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
-          style={{
-            background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
-            color: '#ffffff',
-            boxShadow: '0 8px 20px -8px rgba(5, 150, 105, 0.55)',
-          }}
-        >
-          <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-          <span>Start Ride Share from {activeStopShort}</span>
-        </button>
+        {/* Primary CTA cleanly docked inside Stop Card (hidden when restricted or already hosting a lobby) */}
+        {canStartRide && (
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            className="w-full py-2.5 px-4 rounded-xl text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition-transform active:scale-[0.985] cursor-pointer border-0 fs-focus-ring"
+            style={{
+              background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+              color: '#ffffff',
+              boxShadow: '0 8px 20px -8px rgba(5, 150, 105, 0.55)',
+            }}
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+            <span>Start Ride Share from {activeStopShort}</span>
+          </button>
+        )}
       </section>
 
       {/* Compact Collapsible Live Fares Strip */}
@@ -851,17 +881,19 @@ export function StopFeedView({
                 Start a Grab, Bolt, inDrive, AirAsia Move, or Maxim lobby and share the code with students beside you.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onOpenCreate}
-              className="px-5 py-2.5 rounded-full text-xs font-bold cursor-pointer border-0 fs-focus-ring"
-              style={{
-                backgroundColor: 'var(--brand-soft)',
-                color: 'var(--brand)',
-              }}
-            >
-              Start Ride at {activeStopShort}
-            </button>
+            {canStartRide && (
+              <button
+                type="button"
+                onClick={onOpenCreate}
+                className="px-5 py-2.5 rounded-full text-xs font-bold cursor-pointer border-0 fs-focus-ring"
+                style={{
+                  backgroundColor: 'var(--brand-soft)',
+                  color: 'var(--brand)',
+                }}
+              >
+                Start Ride at {activeStopShort}
+              </button>
+            )}
           </div>
         )}
       </div>

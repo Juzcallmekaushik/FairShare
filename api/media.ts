@@ -1,4 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import dns from 'node:dns';
+import { MongoClient } from 'mongodb';
+import {
+  applyApiSecurityHeaders,
+  assertSameOriginRequest,
+  checkRateLimit,
+  getClientIp,
+  isVerifiedApuEmail,
+  matchesImageMagicBytes,
+  readSafeJsonBody,
+  sendSecureJson,
+} from './_security.js';
 
 interface MediaRequestBody {
   action?: 'upload' | 'cleanup-lobby';
@@ -26,7 +38,14 @@ interface ContentfulAssetItem {
   };
 }
 
+interface VerifiedMediaUser {
+  id: string;
+  email: string;
+  photoVerified: boolean;
+}
+
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB cap per compressed screenshot/QR
+const MAX_JSON_BODY_BYTES = 3 * 1024 * 1024; // 3 MB cap accounting for base64 overhead
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -34,23 +53,55 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/webp': 'webp',
 };
 
-function sendJson(res: ServerResponse, status: number, payload: unknown) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify(payload));
-}
+const globalMediaMongo = globalThis as unknown as {
+  __fairshareMongoClientPromise?: Promise<MongoClient>;
+};
 
-async function readJsonBody(req: IncomingMessage & { body?: unknown }): Promise<MediaRequestBody> {
-  if (req.body && typeof req.body === 'object') {
-    return req.body as MediaRequestBody;
+async function getMongoLobbyStatus(
+  lobbyId: string
+): Promise<{ exists: boolean; hostId?: string; status?: string } | null> {
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri) return null;
+  const dbName = process.env.MONGODB_DB?.trim() || 'fairshare';
+
+  try {
+    if (!globalMediaMongo.__fairshareMongoClientPromise) {
+      const connect = async (): Promise<MongoClient> => {
+        const opts = {
+          maxPoolSize: 5,
+          serverSelectionTimeoutMS: 6000,
+          connectTimeoutMS: 6000,
+          autoSelectFamily: false,
+        };
+        try {
+          const c = new MongoClient(uri, opts);
+          await c.connect();
+          return c;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('querySrv') || msg.includes('ECONNREFUSED') || msg.includes('ENOTFOUND')) {
+            dns.setServers(['1.1.1.1', '8.8.8.8']);
+            const retry = new MongoClient(uri, opts);
+            await retry.connect();
+            return retry;
+          }
+          throw err;
+        }
+      };
+      globalMediaMongo.__fairshareMongoClientPromise = connect();
+    }
+
+    const client = await globalMediaMongo.__fairshareMongoClientPromise;
+    const doc = await client
+      .db(dbName)
+      .collection<{ _id: string; hostId?: string; status?: string }>('ride_lobbies')
+      .findOne({ _id: lobbyId }, { projection: { hostId: 1, status: 1 } });
+
+    if (!doc) return { exists: false };
+    return { exists: true, hostId: doc.hostId, status: doc.status };
+  } catch {
+    return null;
   }
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? (JSON.parse(raw) as MediaRequestBody) : {};
 }
 
 function getContentfulConfig(): ContentfulServerConfig | null {
@@ -71,7 +122,7 @@ function getContentfulConfig(): ContentfulServerConfig | null {
   return { spaceId, managementToken, environment, locale };
 }
 
-async function verifySupabaseUser(authHeader?: string): Promise<{ id: string } | null> {
+async function verifySupabaseUser(authHeader?: string): Promise<VerifiedMediaUser | null> {
   const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL)?.trim();
   const supabaseKey = (
@@ -90,8 +141,30 @@ async function verifySupabaseUser(authHeader?: string): Promise<{ id: string } |
       },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { id?: string };
-    return data.id ? { id: data.id } : null;
+    const data = (await res.json()) as { id?: string; email?: string };
+    const email = (data.email || '').trim().toLowerCase();
+    if (!data.id || !isVerifiedApuEmail(email)) return null;
+
+    let photoVerified = false;
+    try {
+      const profileRes = await fetch(
+        `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(data.id)}&select=photo_verified`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey: supabaseKey,
+          },
+        }
+      );
+      if (profileRes.ok) {
+        const rows = (await profileRes.json()) as Array<{ photo_verified?: boolean }>;
+        photoVerified = Boolean(rows?.[0]?.photo_verified);
+      }
+    } catch {
+      // Fail closed on photoVerified
+    }
+
+    return { id: data.id, email, photoVerified };
   } catch {
     return null;
   }
@@ -289,56 +362,89 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: ServerResponse
 ) {
+  applyApiSecurityHeaders(res);
+
   if (req.method !== 'POST') {
-    return sendJson(res, 405, { error: 'Method not allowed' });
+    return sendSecureJson(res, 405, { error: 'Method not allowed' });
+  }
+
+  // Same-origin / Fetch Metadata CSRF protection
+  const originCheck = assertSameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendSecureJson(res, 403, { error: originCheck.reason });
+  }
+
+  // IP-level rate limit before any upstream auth/storage calls
+  const clientIp = getClientIp(req);
+  const ipLimit = checkRateLimit(`media:ip:${clientIp}`, 30, 5 * 60_000);
+  if (!ipLimit.allowed) {
+    res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+    return sendSecureJson(res, 429, { error: 'Too many media requests. Please wait a moment.' });
   }
 
   const config = getContentfulConfig();
   if (!config) {
-    return sendJson(res, 503, {
+    return sendSecureJson(res, 503, {
       configured: false,
-      error: 'Contentful environment variables are not configured.',
+      error: 'Media storage is not configured.',
     });
   }
 
   const authUser = await verifySupabaseUser(req.headers.authorization);
   if (!authUser) {
-    return sendJson(res, 401, { error: 'Unauthorized' });
+    return sendSecureJson(res, 401, { error: 'Unauthorized — verified APU account required.' });
   }
 
-  let body: MediaRequestBody;
-  try {
-    body = await readJsonBody(req);
-  } catch {
-    return sendJson(res, 400, { error: 'Invalid JSON body' });
+  const parsed = await readSafeJsonBody<MediaRequestBody>(req, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) {
+    return sendSecureJson(res, parsed.status, { error: parsed.error });
   }
+  const body = parsed.data;
 
   // 1) Upload a temporary ride screenshot / receipt or permanent host DuitNow QR to Contentful
   if (body.action === 'upload') {
+    const uploadLimit = checkRateLimit(`media:upload:${authUser.id}`, 12, 5 * 60_000);
+    if (!uploadLimit.allowed) {
+      res.setHeader('Retry-After', String(uploadLimit.retryAfterSec));
+      return sendSecureJson(res, 429, { error: 'Upload limit reached. Try again in a few minutes.' });
+    }
+
     const kind = body.kind;
-    const dataUrl = body.dataUrl ?? '';
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
     if (!kind || !['fare', 'receipt', 'qr'].includes(kind)) {
-      return sendJson(res, 400, { error: 'Invalid media kind' });
+      return sendSecureJson(res, 400, { error: 'Invalid media kind' });
+    }
+
+    // Require completed one-time live verification for ride fare & receipt uploads
+    if ((kind === 'fare' || kind === 'receipt') && !authUser.photoVerified) {
+      return sendSecureJson(res, 403, {
+        error: 'Complete one-time live verification before uploading ride media.',
+      });
     }
 
     const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
     if (!match) {
-      return sendJson(res, 400, { error: 'Invalid image data URL' });
+      return sendSecureJson(res, 400, { error: 'Invalid image data URL' });
     }
 
     const mime = match[1].toLowerCase();
     const ext = ALLOWED_MIME_TO_EXT[mime];
     if (!ext) {
-      return sendJson(res, 400, { error: 'Unsupported image format' });
+      return sendSecureJson(res, 400, { error: 'Unsupported image format (JPEG, PNG, or WebP only)' });
     }
 
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.byteLength === 0 || buffer.byteLength > MAX_BYTES) {
-      return sendJson(res, 400, { error: 'Image exceeds 2 MB limit' });
+      return sendSecureJson(res, 400, { error: 'Image exceeds 2 MB limit' });
+    }
+
+    // Verify real binary image header (magic bytes) to block disguised HTML/SVG/scripts
+    if (!matchesImageMagicBytes(buffer, mime)) {
+      return sendSecureJson(res, 400, { error: 'Invalid or corrupted image file header.' });
     }
 
     const user12 = userPrefix12(authUser.id);
-    const safeLobbyId = sanitizeSegment(body.lobbyId || 'pending');
+    const safeLobbyId = sanitizeSegment(body.lobbyId || 'pending') || 'pending';
     const ts = formatSimplifiedDatetime();
 
     let fileName: string;
@@ -364,35 +470,59 @@ export default async function handler(
         );
       }
 
-      return sendJson(res, 200, {
+      return sendSecureJson(res, 200, {
         ok: true,
         url: uploaded.url,
         assetId: uploaded.assetId,
         fileName: uploaded.fileName,
       });
     } catch (error) {
-      return sendJson(res, 502, {
-        error: error instanceof Error ? error.message : 'Contentful upload failed',
+      console.error('[FairShare] Contentful upload error:', error);
+      return sendSecureJson(res, 502, {
+        error: 'Failed to upload image. Please try again.',
       });
     }
   }
 
   // 2) Auto-delete all temporary screenshots & receipts for a completed/cancelled ride
   if (body.action === 'cleanup-lobby') {
+    const cleanupLimit = checkRateLimit(`media:cleanup:${authUser.id}`, 15, 60_000);
+    if (!cleanupLimit.allowed) {
+      res.setHeader('Retry-After', String(cleanupLimit.retryAfterSec));
+      return sendSecureJson(res, 429, { error: 'Too many cleanup requests.' });
+    }
+
     const safeLobbyId = sanitizeSegment(body.lobbyId || '');
     if (!safeLobbyId || safeLobbyId === 'pending') {
-      return sendJson(res, 400, { error: 'Missing lobbyId' });
+      return sendSecureJson(res, 400, { error: 'Missing lobbyId' });
+    }
+
+    // Prevent arbitrary users from deleting screenshots of another student's active lobby
+    const lobbyInfo = await getMongoLobbyStatus(safeLobbyId);
+    if (lobbyInfo === null) {
+      return sendSecureJson(res, 403, { error: 'Unable to verify lobby ownership for cleanup.' });
+    }
+    if (
+      lobbyInfo.exists &&
+      lobbyInfo.status !== 'completed' &&
+      lobbyInfo.status !== 'cancelled' &&
+      lobbyInfo.hostId !== authUser.id
+    ) {
+      return sendSecureJson(res, 403, {
+        error: 'Only the ride host can clean up assets for an active lobby.',
+      });
     }
 
     try {
       const deleted = await deleteAssetsByTitlePrefix(config, `fairshare_lobby_${safeLobbyId}_`);
-      return sendJson(res, 200, { ok: true, deleted });
+      return sendSecureJson(res, 200, { ok: true, deleted });
     } catch (error) {
-      return sendJson(res, 502, {
-        error: error instanceof Error ? error.message : 'Contentful cleanup failed',
+      console.error('[FairShare] Contentful cleanup error:', error);
+      return sendSecureJson(res, 502, {
+        error: 'Failed to clean up ride media.',
       });
     }
   }
 
-  return sendJson(res, 400, { error: 'Unsupported action' });
+  return sendSecureJson(res, 400, { error: 'Unsupported action' });
 }

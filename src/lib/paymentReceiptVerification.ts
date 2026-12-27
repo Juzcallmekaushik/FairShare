@@ -225,8 +225,18 @@ let receiptWorkerPromise: Promise<any> | null = null;
 async function getReceiptOcrWorker() {
   if (receiptWorkerPromise) return receiptWorkerPromise;
   receiptWorkerPromise = (async () => {
-    const Tesseract = await import('tesseract.js');
-    return await Tesseract.createWorker('eng');
+    try {
+      const Tesseract = await import('tesseract.js');
+      return await Tesseract.createWorker('eng');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/dynamically imported module|importing a module script|chunk/i.test(msg)) {
+        throw new Error(
+          'App updated in the background — please refresh the page once and upload your receipt again.'
+        );
+      }
+      throw err;
+    }
   })().catch((err) => {
     receiptWorkerPromise = null;
     throw err;

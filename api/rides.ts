@@ -2,6 +2,17 @@ import crypto from 'node:crypto';
 import dns from 'node:dns';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MongoClient, type Collection, type Db } from 'mongodb';
+import {
+  applyApiSecurityHeaders,
+  assertSameOriginRequest,
+  checkRateLimit,
+  cleanBoundedText,
+  getClientIp,
+  isVerifiedApuEmail,
+  readSafeJsonBody,
+  sendSecureJson,
+  VALID_STOP_IDS,
+} from './_security.js';
 
 type Direction = 'to_apu' | 'from_apu';
 type RideProvider = 'grab' | 'bolt' | 'indrive' | 'airasia' | 'maxim';
@@ -179,22 +190,28 @@ const globalMongo = globalThis as typeof globalThis & {
 };
 
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify(payload));
+  sendSecureJson(res, status, payload);
 }
 
-async function readJsonBody(req: IncomingMessage & { body?: unknown }): Promise<RidesRequestBody> {
-  if (req.body && typeof req.body === 'object') {
-    return req.body as RidesRequestBody;
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? (JSON.parse(raw) as RidesRequestBody) : {};
+const MAX_RIDES_BODY_BYTES = 64 * 1024; // 64 KB cap for JSON API payloads
+
+function clampFareRm(raw: unknown): number | null {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 4 || num > 250) return null;
+  return Number(num.toFixed(2));
+}
+
+function clampTollRm(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Number(Math.min(50, num).toFixed(2));
+}
+
+function cleanCarPlate(raw: unknown): string {
+  return cleanBoundedText(raw, 16)
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, '')
+    .trim();
 }
 
 function getMongoConfig(): { uri: string; dbName: string } | null {
@@ -359,7 +376,11 @@ async function verifySupabaseProfile(authHeader?: string): Promise<{
     const rows = profRes.ok ? ((await profRes.json()) as Record<string, unknown>[]) : [];
     const row = rows[0];
     const meta = authUser.user_metadata ?? {};
-    const email = String(row?.email ?? authUser.email ?? '');
+    const email = String(row?.email ?? authUser.email ?? '').trim().toLowerCase();
+    // Enforce APU student domain server-side (cannot be bypassed by forging requests)
+    if (!isVerifiedApuEmail(email)) {
+      return null;
+    }
     const tpFromEmail = email.split('@')[0]?.toUpperCase() || 'TP000000';
 
     return {
@@ -677,20 +698,27 @@ function collectLobbyMediaUrls(lobby: MongoRideLobby): (string | undefined)[] {
 }
 
 function compactCompletedParticipants(participants: MongoParticipant[]): MongoParticipant[] {
-  return participants.map((p) => ({
-    userId: p.userId,
-    fullName: p.fullName,
-    tpNumber: p.tpNumber,
-    isHost: Boolean(p.isHost),
-    hasPaid: Boolean(p.hasPaid),
-    ...(p.unpaidFlagged ? { unpaidFlagged: true } : {}),
-    joinedAt: p.joinedAt,
-  }));
+  return participants.map((p) => {
+    const isHost = Boolean(p.isHost);
+    const hasPaid = isHost ? true : Boolean(p.hasPaid);
+    // Any co-rider who finishes a ride without paying is automatically flagged unpaid
+    const unpaidFlagged = !isHost && (!hasPaid || Boolean(p.unpaidFlagged));
+    return {
+      userId: p.userId,
+      fullName: p.fullName,
+      tpNumber: p.tpNumber,
+      isHost,
+      hasPaid,
+      ...(unpaidFlagged ? { unpaidFlagged: true } : {}),
+      joinedAt: p.joinedAt,
+    };
+  });
 }
 
 function stripHeavyLobbyFields(
   lobby: MongoRideLobby,
-  liveProfiles?: Map<string, Record<string, unknown>>
+  liveProfiles?: Map<string, Record<string, unknown>>,
+  mongoUnpaidCounts?: Map<string, number>
 ) {
   const lobbyId = lobby.id || lobby._id;
   return {
@@ -724,6 +752,11 @@ function stripHeavyLobbyFields(
         ) ||
         Boolean(p.photoVerified) ||
         Boolean(p.hasSelfieBadge);
+      const mongoUnpaid = mongoUnpaidCounts?.get(p.userId) ?? 0;
+      const supabaseUnpaid = Number(lp?.unpaid_flags ?? p.unpaidFlags ?? 0);
+      const unpaidFlagged =
+        Boolean(p.unpaidFlagged) ||
+        (lobby.status === 'completed' && !p.isHost && !p.hasPaid);
       return {
         id: p.id || `${lobbyId}-${p.userId}`,
         lobbyId,
@@ -740,8 +773,8 @@ function stripHeavyLobbyFields(
         paymentReceiptUrl: '',
         ridesCompleted: Number(lp?.rides_completed ?? p.ridesCompleted ?? 0),
         lateCancels: Number(lp?.late_cancels ?? p.lateCancels ?? 0),
-        unpaidFlags: Number(lp?.unpaid_flags ?? p.unpaidFlags ?? 0),
-        unpaidFlagged: Boolean(p.unpaidFlagged),
+        unpaidFlags: Math.max(supabaseUnpaid, mongoUnpaid, unpaidFlagged ? 1 : 0),
+        unpaidFlagged,
         hasSelfieBadge: verified,
         joinedAt: p.joinedAt,
       };
@@ -749,12 +782,38 @@ function stripHeavyLobbyFields(
   };
 }
 
-function computeSavingsPerRider(lobby: MongoRideLobby): number {
+function computePerPersonFare(lobby: MongoRideLobby): number {
   const baseFare = Number(lobby.actualFareRm ?? lobby.estimatedFareRm);
   const total = Math.max(0, baseFare + Number(lobby.tollRm || 0));
   const riderCount = Math.max(1, lobby.participants.length);
-  const split = total / riderCount;
+  return Number((total / riderCount).toFixed(2));
+}
+
+function computeSavingsPerRider(lobby: MongoRideLobby): number {
+  const baseFare = Number(lobby.actualFareRm ?? lobby.estimatedFareRm);
+  const total = Math.max(0, baseFare + Number(lobby.tollRm || 0));
+  const split = computePerPersonFare(lobby);
   return Number(Math.max(0, total - split).toFixed(2));
+}
+
+async function findUnpaidCompletedRide(
+  col: Collection<MongoRideLobby>,
+  userId: string
+): Promise<{ shortCode: string; owedRm: number } | null> {
+  const unpaidDoc = await col.findOne(
+    {
+      status: 'completed',
+      participants: {
+        $elemMatch: { userId, isHost: false, hasPaid: false },
+      },
+    },
+    { sort: { completedAt: -1, createdAt: -1 } }
+  );
+  if (!unpaidDoc) return null;
+  return {
+    shortCode: unpaidDoc.shortCode,
+    owedRm: computePerPersonFare(unpaidDoc),
+  };
 }
 
 function getInitialsServer(name: string): string {
@@ -768,15 +827,31 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: ServerResponse
 ) {
+  applyApiSecurityHeaders(res);
+
+  // Block cross-site / foreign-origin mutating requests
+  const originCheck = assertSameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendJson(res, 403, { error: originCheck.reason });
+  }
+
   if (!getMongoConfig()) {
     return sendJson(res, 503, { error: 'MONGODB_NOT_CONFIGURED' });
   }
 
+  const clientIp = getClientIp(req);
   const parsedUrl = new URL(req.url || '/api/rides', 'http://localhost');
 
   // Anonymized public GET endpoints for the landing page (no PII exposed)
   if (req.method === 'GET') {
     const publicAction = parsedUrl.searchParams.get('action');
+    if (publicAction === 'public-open' || publicAction === 'fare-stats') {
+      const pubRate = checkRateLimit(`rides:pub:${clientIp}`, 45, 60_000);
+      if (!pubRate.allowed) {
+        res.setHeader('Retry-After', String(pubRate.retryAfterSec));
+        return sendJson(res, 429, { error: 'Too many requests. Please slow down.' });
+      }
+    }
     if (publicAction === 'public-open') {
       try {
         const col = await getRidesCollection();
@@ -850,9 +925,23 @@ export default async function handler(
 
   const auth = await verifySupabaseProfile(req.headers.authorization);
   if (!auth) {
-    return sendJson(res, 401, { error: 'Sign in with your APU account to access rides.' });
+    return sendJson(res, 401, { error: 'Sign in with your verified APU account to access rides.' });
   }
   const { token, profile } = auth;
+
+  // Per-user rate limit: 90 GETs/min or 35 POST mutations/min
+  const isPost = req.method === 'POST';
+  const userRate = checkRateLimit(
+    `rides:${isPost ? 'post' : 'get'}:${profile.id}`,
+    isPost ? 35 : 90,
+    60_000
+  );
+  if (!userRate.allowed) {
+    res.setHeader('Retry-After', String(userRate.retryAfterSec));
+    return sendJson(res, 429, {
+      error: `Too many requests. Please wait ${userRate.retryAfterSec}s and try again.`,
+    });
+  }
 
   try {
     const { rides: col, stopReports, fareQuotes } = await getMongoCollections();
@@ -954,6 +1043,16 @@ export default async function handler(
         .limit(80)
         .toArray();
 
+      const mongoUnpaidCounts = new Map<string, number>();
+      for (const d of docs) {
+        if (d.status !== 'completed') continue;
+        for (const p of d.participants ?? []) {
+          if (!p.isHost && !p.hasPaid) {
+            mongoUnpaidCounts.set(p.userId, (mongoUnpaidCounts.get(p.userId) ?? 0) + 1);
+          }
+        }
+      }
+
       const activeUserIds = Array.from(
         new Set(
           docs
@@ -967,7 +1066,7 @@ export default async function handler(
           : undefined;
 
       return sendJson(res, 200, {
-        lobbies: docs.map((d) => stripHeavyLobbyFields(d, liveProfiles)),
+        lobbies: docs.map((d) => stripHeavyLobbyFields(d, liveProfiles, mongoUnpaidCounts)),
       });
     }
 
@@ -976,8 +1075,19 @@ export default async function handler(
       return sendJson(res, 405, { error: 'Method not allowed' });
     }
 
-    const body = await readJsonBody(req);
+    const parsedBody = await readSafeJsonBody<RidesRequestBody>(req, MAX_RIDES_BODY_BYTES);
+    if (!parsedBody.ok) {
+      return sendJson(res, parsedBody.status, { error: parsedBody.error });
+    }
+    const body = parsedBody.data;
     const nowIso = new Date().toISOString();
+
+    // Server-side onboarding & live selfie gate: nobody can bypass face verification via direct API calls
+    if (!profile.photoVerified && body.action !== 'leave' && body.action !== 'cancel') {
+      return sendJson(res, 403, {
+        error: 'Complete your one-time live selfie verification before using FairShare rides.',
+      });
+    }
 
     // Helper: emit server-side Realtime broadcast right before sending a successful POST response
     const sendMutated = async (payload: unknown, affectedLobbyId?: string) => {
@@ -992,8 +1102,44 @@ export default async function handler(
     switch (body.action) {
       case 'create': {
         const input = body.input;
-        if (!input?.stopId || !input.direction || !input.meetingPoint?.trim()) {
-          return sendJson(res, 400, { error: 'Missing required ride details.' });
+        const cleanMeeting = cleanBoundedText(input?.meetingPoint, 220);
+        const cleanDeparture = cleanBoundedText(input?.departureLabel, 40) || 'Leaving now';
+        const validFare = clampFareRm(input?.estimatedFareRm);
+        if (
+          !input?.stopId ||
+          !VALID_STOP_IDS.has(input.stopId) ||
+          (input.direction !== 'to_apu' && input.direction !== 'from_apu') ||
+          !cleanMeeting ||
+          validFare === null
+        ) {
+          return sendJson(res, 400, { error: 'Invalid or missing ride details.' });
+        }
+        const unpaidPastForHost = await findUnpaidCompletedRide(col, profile.id);
+        if (unpaidPastForHost) {
+          return sendJson(res, 403, {
+            error: `You have an unpaid share of RM ${unpaidPastForHost.owedRm.toFixed(2)} from ride #${unpaidPastForHost.shortCode}. Settle it in My Rides before hosting a new ride.`,
+          });
+        }
+        if (profile.unpaidFlags > 0) {
+          return sendJson(res, 403, {
+            error: 'Resolve your unpaid fare flag before hosting a new ride.',
+          });
+        }
+        if (!profile.paymentHandle.trim()) {
+          return sendJson(res, 403, {
+            error: 'Upload your DuitNow / Touch ’n Go QR in Profile before hosting a ride.',
+          });
+        }
+
+        // Anti-spam: limit each student to 1 active hosted lobby at a time
+        const existingHosted = await col.countDocuments({
+          hostId: profile.id,
+          status: { $in: ['open', 'ready', 'booked', 'on_the_way'] },
+        });
+        if (existingHosted >= 1) {
+          return sendJson(res, 409, {
+            error: 'You already have an active ride lobby open. Complete or cancel it first.',
+          });
         }
 
         const rawId = typeof input.id === 'string' ? input.id.trim() : '';
@@ -1031,10 +1177,10 @@ export default async function handler(
           vehicleType: input.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
           maxSeats,
           ...(genderPreference === 'ladies_only' ? { genderPreference } : {}),
-          departureLabel: input.departureLabel || 'Leaving now',
-          meetingPoint: input.meetingPoint.trim(),
+          departureLabel: cleanDeparture,
+          meetingPoint: cleanMeeting,
           status: 'open',
-          estimatedFareRm: Number(input.estimatedFareRm) || 0,
+          estimatedFareRm: validFare,
           ...(hostedFareUrl ? { fareScreenshotUrl: hostedFareUrl } : {}),
           createdAt: nowIso,
           lastActivityAt: nowIso,
@@ -1070,6 +1216,12 @@ export default async function handler(
         if (lobby.genderPreference === 'ladies_only' && profile.gender !== 'female') {
           return sendJson(res, 403, { error: 'This ride lobby is restricted to Ladies-Only APU students.' });
         }
+        const unpaidPastForJoin = await findUnpaidCompletedRide(col, profile.id);
+        if (unpaidPastForJoin) {
+          return sendJson(res, 403, {
+            error: `You owe RM ${unpaidPastForJoin.owedRm.toFixed(2)} from ride #${unpaidPastForJoin.shortCode}. Settle your past split in My Rides to unlock new rides.`,
+          });
+        }
         if (profile.unpaidFlags > 0) {
           return sendJson(res, 403, {
             error: 'You have an unresolved unpaid fare flag. Settle your past split to join new rides.',
@@ -1083,6 +1235,17 @@ export default async function handler(
               error: `You are on a ${mins}-min cooldown after a late cancellation. Please wait before joining another ride.`,
             });
           }
+        }
+
+        // Anti-spam: prevent hogging seats across multiple active rides simultaneously
+        const activeJoinedCount = await col.countDocuments({
+          status: { $in: ['open', 'ready', 'booked', 'on_the_way'] },
+          'participants.userId': profile.id,
+        });
+        if (activeJoinedCount >= 2) {
+          return sendJson(res, 409, {
+            error: 'You are already in active rides. Leave one before claiming another seat.',
+          });
         }
 
         const newParticipant: MongoParticipant = {
@@ -1272,6 +1435,7 @@ export default async function handler(
         const target = lobby.participants.find((p) => p.userId === targetUserId);
         if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
 
+        const wasPaid = Boolean(target.hasPaid);
         const wasFlagged = Boolean(target.unpaidFlagged);
         const nextParticipants = lobby.participants.map((p) =>
           p.userId === targetUserId
@@ -1289,12 +1453,39 @@ export default async function handler(
           { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
         );
 
-        if (wasFlagged) {
-          const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
+        if (wasFlagged || (!wasPaid && lobby.status === 'completed')) {
+          const profMap = await fetchSupabaseProfilesByIds([targetUserId, lobby.hostId], token);
           const tp = profMap.get(targetUserId);
-          await patchSupabaseProfileServer(targetUserId, {
-            unpaid_flags: Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1),
-          });
+          const hp = profMap.get(lobby.hostId);
+          const perPerson = computePerPersonFare(lobby);
+          const riderSavings = computeSavingsPerRider(lobby);
+          const targetPatch: Record<string, unknown> = {};
+          if (wasFlagged) {
+            targetPatch.unpaid_flags = Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1);
+          }
+          if (!wasPaid && lobby.status === 'completed') {
+            targetPatch.rides_completed = Number(tp?.rides_completed ?? 0) + 1;
+            targetPatch.total_saved_rm = Number(
+              (Number(tp?.total_saved_rm ?? 0) + riderSavings).toFixed(2)
+            );
+          }
+          await Promise.all([
+            Object.keys(targetPatch).length > 0
+              ? patchSupabaseProfileServer(targetUserId, targetPatch)
+              : Promise.resolve(false),
+            !wasPaid && lobby.status === 'completed'
+              ? patchSupabaseProfileServer(
+                  lobby.hostId,
+                  {
+                    total_saved_rm: Number(
+                      (Number(hp?.total_saved_rm ?? 0) + perPerson).toFixed(2)
+                    ),
+                  },
+                  token,
+                  profile.id
+                )
+              : Promise.resolve(false),
+          ]);
         }
 
         if (!['completed', 'cancelled'].includes(lobby.status)) {
@@ -1379,6 +1570,15 @@ export default async function handler(
 
         const lobby = await col.findOne({ _id: lobbyId });
         if (!lobby) return sendJson(res, 404, { error: 'Ride lobby not found.' });
+        if (['completed', 'cancelled'].includes(lobby.status)) {
+          return sendJson(res, 400, { error: 'This ride has already ended.' });
+        }
+        // Co-riders cannot bypass receipt verification by flipping `hasPaid` directly via API
+        if (field === 'hasPaid' && lobby.hostId !== profile.id) {
+          return sendJson(res, 403, {
+            error: 'Upload a verified payment receipt to mark your seat as paid.',
+          });
+        }
         if (profile.id !== targetUserId && lobby.hostId !== profile.id) {
           return sendJson(res, 403, { error: 'Not authorized to update this seat.' });
         }
@@ -1412,15 +1612,20 @@ export default async function handler(
         const target = lobby.participants.find((p) => p.userId === targetUserId);
         if (!target) return sendJson(res, 404, { error: 'Rider not found in lobby.' });
 
+        const wasPaid = Boolean(target.hasPaid);
         const wasFlagged = Boolean(target.unpaidFlagged);
         const previousReceiptUrl = target.paymentReceiptUrl;
         const hostedReceiptUrl = toHostedMediaUrl(receiptUrl);
+        const isCompletedLobby = lobby.status === 'completed';
         const nextParticipants = lobby.participants.map((p) =>
           p.userId === targetUserId
             ? {
                 ...p,
                 hasPaid: true,
-                ...(hostedReceiptUrl ? { paymentReceiptUrl: hostedReceiptUrl } : {}),
+                // Keep completed MongoDB rides lean (purge temporary receipt image right after verification)
+                ...(!isCompletedLobby && hostedReceiptUrl
+                  ? { paymentReceiptUrl: hostedReceiptUrl }
+                  : {}),
                 ...(wasFlagged ? { unpaidFlagged: false } : {}),
               }
             : p
@@ -1431,17 +1636,41 @@ export default async function handler(
           { $set: { participants: nextParticipants, lastActivityAt: nowIso } }
         );
 
-        // Delete superseded receipt asset if rider uploaded a new one
-        if (previousReceiptUrl && previousReceiptUrl !== hostedReceiptUrl) {
+        // Delete superseded or completed-ride temporary receipt asset from Contentful
+        if (isCompletedLobby) {
+          await purgeContentfulLobbyAssets(null, [previousReceiptUrl, hostedReceiptUrl]);
+        } else if (previousReceiptUrl && previousReceiptUrl !== hostedReceiptUrl) {
           await purgeContentfulLobbyAssets(null, [previousReceiptUrl]);
         }
 
-        if (wasFlagged) {
-          const profMap = await fetchSupabaseProfilesByIds([targetUserId], token);
+        if (wasFlagged || (!wasPaid && isCompletedLobby)) {
+          const profMap = await fetchSupabaseProfilesByIds([targetUserId, lobby.hostId], token);
           const tp = profMap.get(targetUserId);
-          await patchSupabaseProfileServer(targetUserId, {
-            unpaid_flags: Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1),
-          });
+          const hp = profMap.get(lobby.hostId);
+          const perPerson = computePerPersonFare(lobby);
+          const riderSavings = computeSavingsPerRider(lobby);
+          const targetPatch: Record<string, unknown> = {};
+          if (wasFlagged) {
+            targetPatch.unpaid_flags = Math.max(0, Number(tp?.unpaid_flags ?? 1) - 1);
+          }
+          if (!wasPaid && isCompletedLobby) {
+            targetPatch.rides_completed = Number(tp?.rides_completed ?? 0) + 1;
+            targetPatch.total_saved_rm = Number(
+              (Number(tp?.total_saved_rm ?? 0) + riderSavings).toFixed(2)
+            );
+          }
+          await Promise.all([
+            Object.keys(targetPatch).length > 0
+              ? patchSupabaseProfileServer(targetUserId, targetPatch, token, profile.id)
+              : Promise.resolve(false),
+            !wasPaid && isCompletedLobby
+              ? patchSupabaseProfileServer(lobby.hostId, {
+                  total_saved_rm: Number(
+                    (Number(hp?.total_saved_rm ?? 0) + perPerson).toFixed(2)
+                  ),
+                })
+              : Promise.resolve(false),
+          ]);
         }
 
         if (!['completed', 'cancelled'].includes(lobby.status)) {
@@ -1497,10 +1726,18 @@ export default async function handler(
           nextDocPatch.rideProvider = normalizeProvider(updates.rideProvider);
         }
         if (updates.actualFareRm !== undefined) {
-          nextDocPatch.actualFareRm = updates.actualFareRm;
+          if (updates.actualFareRm === null) {
+            nextDocPatch.actualFareRm = null;
+          } else {
+            const safeFare = clampFareRm(updates.actualFareRm);
+            if (safeFare === null) {
+              return sendJson(res, 400, { error: 'Fare must be between RM 4 and RM 250.' });
+            }
+            nextDocPatch.actualFareRm = safeFare;
+          }
         }
         if (updates.tollRm !== undefined) {
-          nextDocPatch.tollRm = Number(updates.tollRm) || 0;
+          nextDocPatch.tollRm = clampTollRm(updates.tollRm);
         }
 
         let replacedFareUrl: string | undefined;
@@ -1510,13 +1747,14 @@ export default async function handler(
         } else {
           nextDocPatch.lastActivityAt = nowIso;
           if (updates.grabPlate !== undefined) {
-            nextDocPatch.grabPlate = updates.grabPlate;
+            nextDocPatch.grabPlate = cleanCarPlate(updates.grabPlate);
           }
           if (updates.grabCarModel !== undefined) {
-            nextDocPatch.grabCarModel = updates.grabCarModel;
+            nextDocPatch.grabCarModel = cleanBoundedText(updates.grabCarModel, 60);
           }
           if (updates.grabEtaMins !== undefined) {
-            nextDocPatch.grabEtaMins = updates.grabEtaMins;
+            const eta = updates.grabEtaMins === null ? null : Math.round(Number(updates.grabEtaMins));
+            nextDocPatch.grabEtaMins = eta !== null && Number.isFinite(eta) && eta >= 1 && eta <= 90 ? eta : null;
           }
           if (updates.fareScreenshotUrl !== undefined) {
             const hostedFareUrl = toHostedMediaUrl(updates.fareScreenshotUrl);
@@ -1559,18 +1797,33 @@ export default async function handler(
 
         let savingsPerRider = 0;
         if (nextStatus === 'completed' && prevStatus !== 'completed') {
+          const perPerson = computePerPersonFare(mergedLobby);
           savingsPerRider = computeSavingsPerRider(mergedLobby);
+          const paidCoRidersCount = mergedLobby.participants.filter(
+            (p) => !p.isHost && p.hasPaid
+          ).length;
+          const hostRealizedSavings = Number((paidCoRidersCount * perPerson).toFixed(2));
           const participantIds = mergedLobby.participants.map((p) => p.userId);
           const profMap = await fetchSupabaseProfilesByIds(participantIds, token);
+
           await Promise.all(
-            participantIds.map((uid) => {
-              const pRow = profMap.get(uid);
+            mergedLobby.participants.map((p) => {
+              const pRow = profMap.get(p.userId);
+              // Unpaid co-riders get 0 trip/savings credit and are auto-flagged on completion
+              if (!p.isHost && !p.hasPaid) {
+                const prevParticipant = lobby.participants.find((orig) => orig.userId === p.userId);
+                if (prevParticipant?.unpaidFlagged) return Promise.resolve(false);
+                return patchSupabaseProfileServer(p.userId, {
+                  unpaid_flags: Number(pRow?.unpaid_flags ?? 0) + 1,
+                });
+              }
+              const creditSavings = p.isHost ? hostRealizedSavings : savingsPerRider;
               return patchSupabaseProfileServer(
-                uid,
+                p.userId,
                 {
                   rides_completed: Number(pRow?.rides_completed ?? 0) + 1,
                   total_saved_rm: Number(
-                    (Number(pRow?.total_saved_rm ?? 0) + savingsPerRider).toFixed(2)
+                    (Number(pRow?.total_saved_rm ?? 0) + creditSavings).toFixed(2)
                   ),
                 },
                 token,
@@ -1632,11 +1885,26 @@ export default async function handler(
           }
           patch.fareScreenshotUrl = hostedFareUrl;
         }
-        if (payload.actualFareRm !== undefined) patch.actualFareRm = Number(payload.actualFareRm);
+        if (payload.actualFareRm !== undefined) {
+          // Only allow host (or any rider attaching a verified hosted screenshot) to update the locked fare
+          if (lobby.hostId !== profile.id && !hostedFareUrl) {
+            return sendJson(res, 403, { error: 'Only the host can adjust fare without a verified screenshot.' });
+          }
+          const safeFare = clampFareRm(payload.actualFareRm);
+          if (safeFare === null) {
+            return sendJson(res, 400, { error: 'Fare must be between RM 4 and RM 250.' });
+          }
+          patch.actualFareRm = safeFare;
+        }
         if (payload.rideProvider) patch.rideProvider = normalizeProvider(payload.rideProvider);
-        if (payload.grabPlate) patch.grabPlate = payload.grabPlate.toUpperCase();
-        if (payload.grabCarModel) patch.grabCarModel = payload.grabCarModel;
-        if (payload.grabEtaMins !== undefined) patch.grabEtaMins = payload.grabEtaMins;
+        if (payload.grabPlate) patch.grabPlate = cleanCarPlate(payload.grabPlate);
+        if (payload.grabCarModel) patch.grabCarModel = cleanBoundedText(payload.grabCarModel, 60);
+        if (payload.grabEtaMins !== undefined) {
+          const eta = Math.round(Number(payload.grabEtaMins));
+          if (Number.isFinite(eta) && eta >= 1 && eta <= 90) {
+            patch.grabEtaMins = eta;
+          }
+        }
 
         await col.updateOne({ _id: lobbyId }, { $set: patch });
 
@@ -1686,8 +1954,27 @@ export default async function handler(
         const stopId = body.stopId?.trim();
         const direction = body.direction === 'from_apu' ? 'from_apu' : 'to_apu';
         const status = body.pulseStatus;
-        if (!stopId || !status || !['packed', 'delayed', 'no_bus'].includes(status)) {
+        if (
+          !stopId ||
+          !VALID_STOP_IDS.has(stopId) ||
+          !status ||
+          !['packed', 'delayed', 'no_bus'].includes(status)
+        ) {
           return sendJson(res, 400, { error: 'Invalid bus stop report.' });
+        }
+
+        // Server-side 10-minute cooldown per student + stop + direction (cannot be bypassed by clearing localStorage)
+        const pulseCooldownSince = new Date(Date.now() - 10 * 60_000).toISOString();
+        const recentReport = await stopReports.findOne({
+          userId: profile.id,
+          stopId,
+          direction,
+          createdAt: { $gte: pulseCooldownSince },
+        });
+        if (recentReport) {
+          return sendJson(res, 429, {
+            error: 'You already shared a bus alert for this stop recently. Try again in a few minutes.',
+          });
         }
 
         const id = crypto.randomUUID();
@@ -1706,18 +1993,36 @@ export default async function handler(
 
       case 'submit-fare-quote': {
         const q = body.quote;
-        if (!q?.stopId || !Number.isFinite(Number(q.fareRm)) || Number(q.fareRm) <= 0) {
+        const safeFare = clampFareRm(q?.fareRm);
+        if (!q?.stopId || !VALID_STOP_IDS.has(q.stopId) || safeFare === null) {
           return sendJson(res, 400, { error: 'Invalid fare quote.' });
+        }
+        const prov = normalizeProvider(q.rideProvider);
+        const dir: Direction = q.direction === 'from_apu' ? 'from_apu' : 'to_apu';
+
+        // Server-side 2-minute anti-spam cooldown per student + stop + ride app
+        const quoteCooldownSince = new Date(Date.now() - 2 * 60_000).toISOString();
+        const recentQuote = await fareQuotes.findOne({
+          userId: profile.id,
+          stopId: q.stopId,
+          direction: dir,
+          rideProvider: prov,
+          createdAt: { $gte: quoteCooldownSince },
+        });
+        if (recentQuote) {
+          return sendJson(res, 429, {
+            error: 'You just spotted a fare for this app. Please wait 2 minutes before updating again.',
+          });
         }
 
         const id = crypto.randomUUID();
         const doc: MongoFareQuote = {
           _id: id,
           stopId: q.stopId,
-          direction: q.direction === 'from_apu' ? 'from_apu' : 'to_apu',
-          rideProvider: normalizeProvider(q.rideProvider),
+          direction: dir,
+          rideProvider: prov,
           vehicleType: q.vehicleType === 'grab_6' ? 'grab_6' : 'grab_4',
-          fareRm: Number(Number(q.fareRm).toFixed(2)),
+          fareRm: safeFare,
           userId: profile.id,
           reporterName: profile.fullName,
           createdAt: nowIso,

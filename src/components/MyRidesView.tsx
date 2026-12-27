@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   Car,
   CheckCircle2,
   ChevronRight,
   Clock,
   Compass,
+  Lock,
   MapPin,
   Sparkles,
   Users,
@@ -12,6 +14,7 @@ import { getRideProvider } from '../data/providers';
 import {
   calculateFareBreakdown,
   formatRm,
+  getCompletedTripSettlement,
   getRouteEndpoints,
   parseMeetingPoint,
   timeAgo,
@@ -50,15 +53,96 @@ export function MyRidesView({
   );
   const completed = myLobbies.filter((l) => l.status === 'completed');
 
-  const computedSaved = completed.reduce(
-    (sum, lobby) => sum + calculateFareBreakdown(lobby).savingsCurrent,
+  const completedWithSettlement = completed.map((lobby) => ({
+    lobby,
+    settlement: getCompletedTripSettlement(lobby, currentUser.id),
+  }));
+  const myUnpaidTrips = completedWithSettlement.filter((item) => item.settlement.userUnpaid);
+  const hostOwedTrips = completedWithSettlement.filter(
+    (item) => item.settlement.isHost && item.settlement.unpaidCoRiderCount > 0
+  );
+  const totalUserOwedRm = myUnpaidTrips.reduce((sum, item) => sum + item.settlement.owedRm, 0);
+  const totalHostOwedRm = hostOwedTrips.reduce((sum, item) => sum + item.settlement.owedRm, 0);
+
+  const computedSaved = completedWithSettlement.reduce(
+    (sum, item) => sum + item.settlement.realizedSavedRm,
     0
   );
-  const totalSavedRm = Math.max(currentUser.totalSavedRm ?? 0, computedSaved);
-  const totalTrips = Math.max(currentUser.ridesCompleted ?? 0, completed.length);
+  const settledTripsCount = completedWithSettlement.filter((item) => !item.settlement.userUnpaid).length;
+  const totalSavedRm = computedSaved;
+  const totalTrips = Math.max(currentUser.ridesCompleted ?? 0, settledTripsCount);
 
   return (
     <div className="px-4 pt-3 pb-28 flex flex-col gap-5">
+      {/* Urgent Unpaid Share Banner — Co-rider owes money & account is locked */}
+      {myUnpaidTrips.length > 0 && (
+        <div
+          className="rounded-[1.4rem] p-4 border flex flex-col gap-3"
+          style={{
+            backgroundColor: 'var(--danger-soft)',
+            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+          }}
+        >
+          <div className="flex items-start gap-2.5">
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
+              style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
+            >
+              <Lock className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-extrabold" style={{ color: 'var(--danger)' }}>
+                Unpaid Ride — Account Restricted
+              </div>
+              <p className="text-[11.5px] leading-snug mt-0.5 m-0" style={{ color: 'var(--text-primary)' }}>
+                You still owe{' '}
+                <strong className="font-mono-num">{formatRm(totalUserOwedRm)}</strong> across{' '}
+                {myUnpaidTrips.length} {myUnpaidTrips.length === 1 ? 'ride' : 'rides'}. Joining or
+                starting new rides is locked until settled.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenLobby(myUnpaidTrips[0].lobby)}
+            className="w-full py-2.5 px-3 rounded-xl text-xs font-extrabold border-0 cursor-pointer fs-focus-ring"
+            style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
+          >
+            Settle {formatRm(myUnpaidTrips[0].settlement.owedRm)} Now →
+          </button>
+        </div>
+      )}
+
+      {/* Host Pending Settlement Alert — Co-rider(s) owe the booker */}
+      {myUnpaidTrips.length === 0 && hostOwedTrips.length > 0 && (
+        <div
+          className="rounded-[1.35rem] px-3.5 py-3 border flex items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--amber-soft)',
+            borderColor: 'color-mix(in srgb, var(--amber) 35%, transparent)',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: 'var(--amber)' }} aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold" style={{ color: 'var(--amber)' }}>
+                Pending Settlement · {formatRm(totalHostOwedRm)} owed
+              </div>
+              <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                Unpaid riders are locked from new rides until they pay you.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenLobby(hostOwedTrips[0].lobby)}
+            className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-xl border-0 cursor-pointer shrink-0 fs-focus-ring"
+            style={{ backgroundColor: 'var(--amber)', color: '#ffffff' }}
+          >
+            Review
+          </button>
+        </div>
+      )}
       {/* Compact Savings & Trips Hero Strip */}
       {totalTrips > 0 && (
         <div className="grid grid-cols-2 gap-2.5">
@@ -388,10 +472,11 @@ export function MyRidesView({
           </div>
 
           <div className="flex flex-col gap-2.5">
-            {completed.map((lobby) => {
+            {completedWithSettlement.map(({ lobby, settlement }) => {
               const route = getRouteEndpoints(lobby.stopId, lobby.direction, lobby.meetingPoint);
               const breakdown = calculateFareBreakdown(lobby);
               const provider = getRideProvider(lobby.rideProvider);
+              const riderCountLabel = `${breakdown.currentRiders} ${breakdown.currentRiders === 1 ? 'rider' : 'riders'}`;
 
               return (
                 <button
@@ -399,17 +484,46 @@ export function MyRidesView({
                   type="button"
                   onClick={() => onOpenLobby(lobby)}
                   className="fs-card fs-ride-card w-full text-left rounded-[1.4rem] p-3.5 sm:p-4 flex flex-col gap-3 cursor-pointer transition-transform active:scale-[0.985] fs-focus-ring"
+                  style={
+                    settlement.userUnpaid
+                      ? {
+                          borderColor: 'color-mix(in srgb, var(--danger) 48%, var(--border-subtle))',
+                        }
+                      : settlement.isHost && settlement.unpaidCoRiderCount > 0
+                        ? {
+                            borderColor: 'color-mix(in srgb, var(--amber) 48%, var(--border-subtle))',
+                          }
+                        : undefined
+                  }
                 >
-                  {/* Top Row: Completed chip + Provider + Time */}
+                  {/* Top Row: Honest Payment Status chip + Provider + Time */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="inline-flex items-center gap-1 text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
-                        style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-                      >
-                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                        Completed
-                      </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {settlement.userUnpaid ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+                        >
+                          <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                          Unpaid
+                        </span>
+                      ) : settlement.isHost && settlement.unpaidCoRiderCount > 0 ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--amber-soft)', color: 'var(--amber)' }}
+                        >
+                          <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                          {settlement.unpaidCoRiderCount} Unpaid
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                        >
+                          <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                          Settled
+                        </span>
+                      )}
                       <span
                         className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
                         style={{ backgroundColor: provider.badgeBg, color: provider.badgeFg }}
@@ -431,7 +545,13 @@ export function MyRidesView({
                       <div className="flex flex-col items-center py-1 shrink-0" aria-hidden="true">
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: 'var(--brand)' }}
+                          style={{
+                            backgroundColor: settlement.userUnpaid
+                              ? 'var(--danger)'
+                              : settlement.isHost && settlement.unpaidCoRiderCount > 0
+                                ? 'var(--amber)'
+                                : 'var(--brand)',
+                          }}
                         />
                         <span
                           className="w-px flex-1 my-0.5 min-h-[10px]"
@@ -461,31 +581,81 @@ export function MyRidesView({
                     />
                   </div>
 
-                  {/* Clean Receipt Summary Strip */}
-                  <div
-                    className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                    style={{ backgroundColor: 'var(--bg-elevated)' }}
-                  >
-                    <span
-                      className="inline-flex items-center gap-1.5 font-semibold"
-                      style={{ color: 'var(--text-secondary)' }}
+                  {/* Honest Receipt / Settlement Summary Strip */}
+                  {settlement.userUnpaid ? (
+                    <div
+                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      style={{ backgroundColor: 'var(--danger-soft)' }}
                     >
-                      <Users className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-                      <span>
-                        Paid{' '}
-                        <strong className="font-mono-num" style={{ color: 'var(--text-primary)' }}>
-                          {formatRm(breakdown.perPersonCurrent)}
-                        </strong>{' '}
-                        ({breakdown.currentRiders} riders)
+                      <span
+                        className="inline-flex items-center gap-1.5 font-bold"
+                        style={{ color: 'var(--danger)' }}
+                      >
+                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Unpaid{' '}
+                          <strong className="font-mono-num">{formatRm(settlement.owedRm)}</strong>{' '}
+                          ({riderCountLabel})
+                        </span>
                       </span>
-                    </span>
-                    <span
-                      className="text-[11px] font-mono-num font-extrabold px-2 py-0.5 rounded-full shrink-0"
-                      style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                      <span
+                        className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
+                      >
+                        Settle Now
+                      </span>
+                    </div>
+                  ) : settlement.isHost && settlement.unpaidCoRiderCount > 0 ? (
+                    <div
+                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      style={{ backgroundColor: 'var(--amber-soft)' }}
                     >
-                      Saved {formatRm(breakdown.savingsCurrent)}
-                    </span>
-                  </div>
+                      <span
+                        className="inline-flex items-center gap-1.5 font-semibold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <Users className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--amber)' }} />
+                        <span>
+                          Owed{' '}
+                          <strong className="font-mono-num" style={{ color: 'var(--amber)' }}>
+                            {formatRm(settlement.owedRm)}
+                          </strong>{' '}
+                          ({settlement.unpaidCoRiderCount}/{settlement.totalCoRiders} unpaid)
+                        </span>
+                      </span>
+                      <span
+                        className="text-[11px] font-extrabold px-2 py-0.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--amber)', color: '#ffffff' }}
+                      >
+                        Pending
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      style={{ backgroundColor: 'var(--bg-elevated)' }}
+                    >
+                      <span
+                        className="inline-flex items-center gap-1.5 font-semibold"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <Users className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                        <span>
+                          Paid{' '}
+                          <strong className="font-mono-num" style={{ color: 'var(--text-primary)' }}>
+                            {formatRm(settlement.netPaidRm)}
+                          </strong>{' '}
+                          ({riderCountLabel})
+                        </span>
+                      </span>
+                      <span
+                        className="text-[11px] font-mono-num font-extrabold px-2 py-0.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                      >
+                        Saved {formatRm(settlement.realizedSavedRm)}
+                      </span>
+                    </div>
+                  )}
                 </button>
               );
             })}

@@ -308,19 +308,29 @@ export function RideLobbyView({
   };
 
   const handleTogglePaid = async (rider: RideParticipant) => {
-    // If already paid: open receipt viewer if receipt exists, or let host undo unpaid
+    // If already paid: open receipt viewer if receipt exists, or let host undo unpaid (only while active)
     if (rider.hasPaid) {
       if (isFareScreenshotImage(rider.paymentReceiptUrl)) {
         setViewReceiptRider(rider);
         return;
       }
-      if (!isHost) return;
+      if (!isHost || isRideEnded) return;
       await dataService.toggleParticipantFlag(lobby.id, rider.userId, 'hasPaid', false);
       await onRefresh();
       return;
     }
 
-    // Marking as Paid REQUIRES uploading a verified payment receipt!
+    // Host tapping an unpaid rider after booking/completion opens settlement controls (Confirm Paid / Flag)
+    if (
+      isHost &&
+      rider.userId !== effectiveUserId &&
+      ['booked', 'on_the_way', 'completed'].includes(lobby.status)
+    ) {
+      setInspectRider(rider);
+      return;
+    }
+
+    // Co-rider marking themselves Paid REQUIRES uploading a verified payment receipt!
     setReceiptTargetRider(rider);
   };
 
@@ -385,7 +395,7 @@ export function RideLobbyView({
       const promptMsg =
         nextStatus === 'on_the_way'
           ? `${names} ${unpaidCoRiders.length === 1 ? 'hasn’t' : 'haven’t'} settled their share (${formatRm(breakdown.perPersonCurrent)} each) yet. Mark “On the Way” anyway?`
-          : `${names} ${unpaidCoRiders.length === 1 ? 'is' : 'are'} still marked Unpaid. Complete this ride anyway? (You can tap an unpaid rider’s name to flag their account.)`;
+          : `${names} ${unpaidCoRiders.length === 1 ? 'hasn’t' : 'haven’t'} paid (${formatRm(breakdown.perPersonCurrent)} each) yet. Completing now will automatically mark their share as Unpaid and lock their APU account from new rides until settled. Complete ride anyway?`;
       if (!window.confirm(promptMsg)) return;
     }
 
@@ -761,19 +771,23 @@ export function RideLobbyView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenQr}
-            aria-label="Show join QR code"
-            className="h-9 px-3 rounded-full flex items-center gap-1.5 text-xs font-extrabold cursor-pointer shrink-0"
-            style={{
-              backgroundColor: 'var(--brand-soft)',
-              color: 'var(--brand)',
-            }}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            QR
-          </button>
+          {!isRideEnded ? (
+            <button
+              type="button"
+              onClick={onOpenQr}
+              aria-label="Show join QR code"
+              className="h-9 px-3 rounded-full flex items-center gap-1.5 text-xs font-extrabold cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'var(--brand-soft)',
+                color: 'var(--brand)',
+              }}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              QR
+            </button>
+          ) : (
+            <div className="w-9 shrink-0" aria-hidden="true" />
+          )}
         </div>
 
         {/* Ride / Chat Sub-tabs (hidden once ride is completed or cancelled) */}
@@ -865,7 +879,9 @@ export function RideLobbyView({
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand)' }} />
-                <span className="truncate font-semibold">{parsedMeeting.display}</span>
+                <span className="truncate font-semibold">
+                  {parsedMeeting.display || `${route.pickup} → ${route.dropoff}`}
+                </span>
                 {parsedMeeting.lat !== undefined && parsedMeeting.lng !== undefined && (
                   <a
                     href={`https://www.google.com/maps/search/?api=1&query=${parsedMeeting.lat},${parsedMeeting.lng}`}
@@ -1003,76 +1019,152 @@ export function RideLobbyView({
             </section>
           )}
 
-          {/* Pre-Boarding Payment Gate Banner (Co-rider action required) */}
+          {/* Pre-Boarding & Post-Ride Unpaid Payment Gate Banner (Co-rider action required) */}
           {!isHost &&
             myParticipant &&
             !myParticipant.hasPaid &&
-            ['booked', 'on_the_way'].includes(lobby.status) && (
-              <section
-                role="alert"
-                className="rounded-3xl p-4 border space-y-3"
-                style={{
-                  backgroundColor: 'color-mix(in srgb, var(--amber-soft) 65%, var(--bg-surface))',
-                  borderColor: 'color-mix(in srgb, var(--amber) 45%, transparent)',
-                }}
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle
-                    className="w-4 h-4 shrink-0 mt-0.5"
-                    style={{ color: 'var(--amber)' }}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
-                      Settle Your Share Before Boarding ·{' '}
-                      <span className="font-mono-num">{formatRm(breakdown.perPersonCurrent)}</span>
+            ['booked', 'on_the_way', 'completed'].includes(lobby.status) && (() => {
+              const isOverdue = lobby.status === 'completed';
+              const hasHostQr = Boolean(
+                hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle)
+              );
+              const hostFirstName = hostParticipant?.fullName?.split(' ')[0] ?? 'your host';
+              return (
+                <section
+                  role="alert"
+                  className="rounded-3xl p-4 border space-y-3"
+                  style={{
+                    backgroundColor: isOverdue
+                      ? 'var(--danger-soft)'
+                      : 'color-mix(in srgb, var(--amber-soft) 65%, var(--bg-surface))',
+                    borderColor: isOverdue
+                      ? 'color-mix(in srgb, var(--danger) 35%, transparent)'
+                      : 'color-mix(in srgb, var(--amber) 40%, transparent)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: isOverdue ? 'var(--danger)' : 'var(--amber)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {isOverdue ? (
+                          <Lock className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div
+                          className="text-[13px] font-extrabold leading-tight truncate"
+                          style={{ color: isOverdue ? 'var(--danger)' : 'var(--text-primary)' }}
+                        >
+                          {isOverdue ? 'Payment Overdue' : 'Settle Your Share'}
+                        </div>
+                        <div
+                          className="text-[11px] font-semibold leading-tight mt-0.5 truncate"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {isOverdue ? 'Account locked until paid' : 'Pay before boarding'}
+                        </div>
+                      </div>
                     </div>
-                    <p
-                      className="text-[11px] m-0 mt-0.5 leading-snug"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      Transfer to {hostParticipant?.fullName ?? 'your host'} via DuitNow / TnG QR and
-                      upload your receipt so your seat is marked Paid.
-                    </p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle) && (
-                    <button
-                      type="button"
-                      onClick={() => setPayQrOpen(true)}
-                      className="py-2.5 px-3 rounded-2xl text-xs font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring"
+                    <span
+                      className="text-xs font-black font-mono-num px-2.5 py-1 rounded-full shrink-0"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)',
+                        color: isOverdue ? 'var(--danger)' : 'var(--amber)',
                       }}
                     >
-                      <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-                      Open Host QR
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReceiptTargetRider(myParticipant);
-                    }}
-                    className={`py-2.5 px-3 rounded-2xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 cursor-pointer fs-focus-ring ${
-                      !(hostParticipant && isPaymentQrImage(hostParticipant.paymentHandle))
-                        ? 'col-span-2'
-                        : ''
-                    }`}
-                    style={{
-                      backgroundColor: 'var(--brand)',
-                      color: 'var(--brand-text)',
-                    }}
+                      {formatRm(breakdown.perPersonCurrent)}
+                    </span>
+                  </div>
+
+                  <p
+                    className="text-[11.5px] m-0 leading-relaxed"
+                    style={{ color: 'var(--text-secondary)' }}
                   >
-                    <Receipt className="w-3.5 h-3.5" aria-hidden="true" />
-                    Upload Receipt
-                  </button>
+                    {isOverdue
+                      ? `Transfer ${formatRm(breakdown.perPersonCurrent)} to ${hostFirstName} and upload your receipt to unlock new rides.`
+                      : `Transfer to ${hostFirstName} via DuitNow / TnG QR and upload your receipt to mark your seat Paid.`}
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {hasHostQr && (
+                      <button
+                        type="button"
+                        onClick={() => setPayQrOpen(true)}
+                        className="py-2.5 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer fs-focus-ring transition-transform active:scale-[0.98]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Host QR</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptTargetRider(myParticipant);
+                      }}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border-0 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer fs-focus-ring transition-transform active:scale-[0.98] ${
+                        !hasHostQr ? 'col-span-2' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isOverdue ? 'var(--danger)' : 'var(--brand)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      <Receipt className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Upload Receipt</span>
+                    </button>
+                  </div>
+                </section>
+              );
+            })()}
+
+          {/* Host Post-Ride Unpaid Settlement Banner */}
+          {isHost && lobby.status === 'completed' && unpaidCoRiders.length > 0 && (
+            <section
+              role="alert"
+              className="rounded-3xl p-4 border space-y-2"
+              style={{
+                backgroundColor: 'var(--amber-soft)',
+                borderColor: 'color-mix(in srgb, var(--amber) 40%, transparent)',
+              }}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  style={{ color: 'var(--amber)' }}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold" style={{ color: 'var(--amber)' }}>
+                    Pending Settlement · Owed{' '}
+                    <span className="font-mono-num">
+                      {formatRm(unpaidCoRiders.length * breakdown.perPersonCurrent)}
+                    </span>
+                  </div>
+                  <p
+                    className="text-[11px] m-0 mt-0.5 leading-snug"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {unpaidCoRiders.map((r) => r.fullName.split(' ')[0]).join(', ')}{' '}
+                    {unpaidCoRiders.length === 1 ? 'hasn’t' : 'haven’t'} paid yet. Their APU account
+                    is locked from new rides until settled. Tap an unpaid rider below to confirm if
+                    they paid you directly.
+                  </p>
                 </div>
-              </section>
-            )}
+              </div>
+            </section>
+          )}
 
           {/* Upfront TnG / DuitNow Settlement Status & TP Accountability Banner (visible to all riders) */}
           {coRiders.length > 0 &&
@@ -1329,17 +1421,23 @@ export function RideLobbyView({
                                   color: 'var(--brand-text)',
                                   borderColor: 'var(--brand)',
                                 }
-                              : rider.userId === effectiveUserId
+                              : isRideEnded || rider.unpaidFlagged
                                 ? {
-                                    backgroundColor: 'var(--amber-soft)',
-                                    color: 'var(--amber)',
-                                    borderColor: 'color-mix(in srgb, var(--amber) 35%, transparent)',
+                                    backgroundColor: 'var(--danger-soft)',
+                                    color: 'var(--danger)',
+                                    borderColor: 'color-mix(in srgb, var(--danger) 38%, transparent)',
                                   }
-                                : {
-                                    backgroundColor: 'var(--bg-surface)',
-                                    color: 'var(--amber)',
-                                    borderColor: 'var(--border-subtle)',
-                                  }
+                                : rider.userId === effectiveUserId
+                                  ? {
+                                      backgroundColor: 'var(--amber-soft)',
+                                      color: 'var(--amber)',
+                                      borderColor: 'color-mix(in srgb, var(--amber) 35%, transparent)',
+                                    }
+                                  : {
+                                      backgroundColor: 'var(--bg-surface)',
+                                      color: 'var(--amber)',
+                                      borderColor: 'var(--border-subtle)',
+                                    }
                           }
                         >
                           {rider.hasPaid ? (
@@ -1354,8 +1452,10 @@ export function RideLobbyView({
                           ) : rider.userId === effectiveUserId ? (
                             <>
                               <Receipt className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              <span>Pay</span>
+                              <span>{isRideEnded ? 'Pay Now' : 'Pay'}</span>
                             </>
+                          ) : isRideEnded ? (
+                            <span>{isHost ? 'Unpaid · Manage' : 'Unpaid'}</span>
                           ) : (
                             <span>Unpaid</span>
                           )}
@@ -1366,28 +1466,29 @@ export function RideLobbyView({
                 );
               })}
 
-              {Array.from({ length: seatsLeft }).map((_, idx) => (
-                <div
-                  key={`open-slot-${idx}`}
-                  className="fs-rider-meta rounded-2xl px-3 py-2.5 border border-dashed flex items-center justify-between gap-2"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <span className="truncate min-w-0">
-                    Seat #{displayParticipants.length + idx + 1} · Open for APU student
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onOpenQr}
-                    className="font-bold cursor-pointer shrink-0 whitespace-nowrap"
-                    style={{ color: 'var(--brand)' }}
+              {!isRideEnded &&
+                Array.from({ length: seatsLeft }).map((_, idx) => (
+                  <div
+                    key={`open-slot-${idx}`}
+                    className="fs-rider-meta rounded-2xl px-3 py-2.5 border border-dashed flex items-center justify-between gap-2"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-muted)',
+                    }}
                   >
-                    Show QR
-                  </button>
-                </div>
-              ))}
+                    <span className="truncate min-w-0">
+                      Seat #{displayParticipants.length + idx + 1} · Open for APU student
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenQr}
+                      className="font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                      style={{ color: 'var(--brand)' }}
+                    >
+                      Show QR
+                    </button>
+                  </div>
+                ))}
             </div>
 
             {/* Flexible Early-Departure Banner: don't wait for all 4 seats */}
@@ -1531,20 +1632,52 @@ export function RideLobbyView({
                 </div>
                 <div
                   className="text-2xl font-black font-mono-num mt-0.5"
-                  style={{ color: 'var(--brand)' }}
+                  style={{
+                    color:
+                      isRideEnded && !isHost && myParticipant && !myParticipant.hasPaid
+                        ? 'var(--danger)'
+                        : 'var(--brand)',
+                  }}
                 >
                   {formatRm(breakdown.perPersonCurrent)}
                 </div>
                 <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  Total {formatRm(breakdown.totalFare)} · Save{' '}
-                  <strong className="font-mono-num">
-                    {formatRm(breakdown.savingsCurrent)}
-                  </strong>{' '}
-                  vs solo
+                  {isRideEnded && unpaidCoRiders.length > 0 ? (
+                    isHost ? (
+                      <>
+                        Total {formatRm(breakdown.totalFare)} ·{' '}
+                        <strong className="font-mono-num" style={{ color: 'var(--amber)' }}>
+                          Owed {formatRm(unpaidCoRiders.length * breakdown.perPersonCurrent)}
+                        </strong>{' '}
+                        ({unpaidCoRiders.length} unpaid)
+                      </>
+                    ) : myParticipant && !myParticipant.hasPaid ? (
+                      <>
+                        Total {formatRm(breakdown.totalFare)} ·{' '}
+                        <strong style={{ color: 'var(--danger)' }}>Your share is unpaid</strong>
+                      </>
+                    ) : (
+                      <>
+                        Total {formatRm(breakdown.totalFare)} · Save{' '}
+                        <strong className="font-mono-num">
+                          {formatRm(breakdown.savingsCurrent)}
+                        </strong>{' '}
+                        vs solo
+                      </>
+                    )
+                  ) : (
+                    <>
+                      Total {formatRm(breakdown.totalFare)} · Save{' '}
+                      <strong className="font-mono-num">
+                        {formatRm(breakdown.savingsCurrent)}
+                      </strong>{' '}
+                      vs solo
+                    </>
+                  )}
                 </div>
               </div>
 
-              {seatsLeft > 0 && (
+              {!isRideEnded && seatsLeft > 0 && (
                 <div className="text-right shrink-0">
                   <div className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>
                     If {lobby.maxSeats}/{lobby.maxSeats} full
@@ -1605,7 +1738,54 @@ export function RideLobbyView({
               </div>
             )}
 
-            {/* Verified Fare Screenshot Proof (EVERY rider in lobby can inspect & upload a fresh fare screenshot to update live) */}
+            {/* Verified Fare Screenshot Proof (or Final Settlement Summary once ride ended) */}
+            {isRideEnded && !isFareScreenshotImage(lobby.fareScreenshotUrl) ? (
+              <div
+                className="rounded-2xl p-3 border flex items-center gap-3"
+                style={{
+                  backgroundColor:
+                    unpaidCoRiders.length > 0 ? 'var(--danger-soft)' : 'var(--brand-soft)',
+                  borderColor:
+                    unpaidCoRiders.length > 0
+                      ? 'color-mix(in srgb, var(--danger) 30%, transparent)'
+                      : 'color-mix(in srgb, var(--brand) 28%, transparent)',
+                }}
+              >
+                <div
+                  className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    color: unpaidCoRiders.length > 0 ? 'var(--danger)' : 'var(--brand)',
+                  }}
+                >
+                  {unpaidCoRiders.length > 0 ? (
+                    <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div
+                    className="text-[10.5px] font-extrabold uppercase tracking-wider"
+                    style={{
+                      color: unpaidCoRiders.length > 0 ? 'var(--danger)' : 'var(--brand)',
+                    }}
+                  >
+                    {unpaidCoRiders.length > 0
+                      ? `Pending Settlement (${unpaidCoRiders.length} Unpaid)`
+                      : 'All Riders Settled'}
+                  </div>
+                  <div className="text-xs font-extrabold mt-0.5 truncate">
+                    {provider.name} · {formatRm(breakdown.totalFare)} total
+                  </div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    {unpaidCoRiders.length > 0
+                      ? 'Unpaid accounts stay locked from new rides until settled.'
+                      : 'Fare & receipt screenshots auto-deleted after trip completion.'}
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div
               className="rounded-2xl p-3 border space-y-2.5"
               style={{ borderColor: 'var(--border-subtle)' }}
@@ -1714,6 +1894,7 @@ export function RideLobbyView({
                 )}
               </div>
             </div>
+            )}
 
             {/* Booker's DuitNow / TnG Payment QR (or legacy text handle) */}
             {hostParticipant?.paymentHandle && (
