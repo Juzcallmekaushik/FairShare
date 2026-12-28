@@ -378,14 +378,14 @@ export default async function handler(
   // Same-origin / Fetch Metadata CSRF protection
   const originCheck = assertSameOriginRequest(req);
   if (!originCheck.ok) {
-    return sendSecureJson(res, 403, { error: originCheck.reason });
+    return sendSecureJson(res, 403, { error: originCheck.reason || 'Origin blocked.' });
   }
 
   // IP-level rate limit before any upstream auth/storage calls
   const clientIp = getClientIp(req);
   const ipLimit = checkRateLimit(`media:ip:${clientIp}`, 30, 5 * 60_000);
   if (!ipLimit.allowed) {
-    res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+    res.setHeader('Retry-After', String(ipLimit.retryAfterSec ?? 60));
     return sendSecureJson(res, 429, { error: 'Too many media requests. Please wait a moment.' });
   }
 
@@ -403,8 +403,8 @@ export default async function handler(
   }
 
   const parsed = await readSafeJsonBody<MediaRequestBody>(req, MAX_JSON_BODY_BYTES);
-  if (!parsed.ok) {
-    return sendSecureJson(res, parsed.status, { error: parsed.error });
+  if (!parsed.ok || !parsed.data) {
+    return sendSecureJson(res, parsed.status ?? 400, { error: parsed.error || 'Invalid request.' });
   }
   const body = parsed.data;
   if (
@@ -420,7 +420,7 @@ export default async function handler(
   if (body.action === 'upload') {
     const uploadLimit = checkRateLimit(`media:upload:${authUser.id}`, 12, 5 * 60_000);
     if (!uploadLimit.allowed) {
-      res.setHeader('Retry-After', String(uploadLimit.retryAfterSec));
+      res.setHeader('Retry-After', String(uploadLimit.retryAfterSec ?? 60));
       return sendSecureJson(res, 429, { error: 'Upload limit reached. Try again in a few minutes.' });
     }
 
@@ -503,7 +503,7 @@ export default async function handler(
   if (body.action === 'cleanup-lobby') {
     const cleanupLimit = checkRateLimit(`media:cleanup:${authUser.id}`, 15, 60_000);
     if (!cleanupLimit.allowed) {
-      res.setHeader('Retry-After', String(cleanupLimit.retryAfterSec));
+      res.setHeader('Retry-After', String(cleanupLimit.retryAfterSec ?? 60));
       return sendSecureJson(res, 429, { error: 'Too many cleanup requests.' });
     }
 

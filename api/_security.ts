@@ -68,7 +68,7 @@ export function getClientIp(req: IncomingMessage): string {
  * Blocks cross-site form posts or foreign-origin fetch attempts while allowing same-origin,
  * Vercel preview/production deployments, and localhost development.
  */
-export function assertSameOriginRequest(req: IncomingMessage): { ok: true } | { ok: false; reason: string } {
+export function assertSameOriginRequest(req: IncomingMessage): { ok: boolean; reason?: string } {
   const method = (req.method || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
     return { ok: true };
@@ -116,7 +116,7 @@ export function checkRateLimit(
   key: string,
   maxRequests: number,
   windowMs: number
-): { allowed: true; remaining: number } | { allowed: false; retryAfterSec: number } {
+): { allowed: boolean; remaining?: number; retryAfterSec?: number } {
   const buckets = getRateBuckets();
   const now = Date.now();
   const cutoff = now - windowMs;
@@ -179,7 +179,7 @@ export function sanitizePayload<T>(value: T, depth = 0): T {
 export async function readSafeJsonBody<T>(
   req: IncomingMessage & { body?: unknown },
   maxBytes: number
-): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: boolean; data?: T; status?: number; error?: string }> {
   try {
     if (req.body && typeof req.body === 'object') {
       const approxSize = Buffer.byteLength(JSON.stringify(req.body), 'utf8');

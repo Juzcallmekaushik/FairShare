@@ -876,7 +876,7 @@ export default async function handler(
   // Block cross-site / foreign-origin mutating requests
   const originCheck = assertSameOriginRequest(req);
   if (!originCheck.ok) {
-    return sendJson(res, 403, { error: originCheck.reason });
+    return sendJson(res, 403, { error: originCheck.reason || 'Origin blocked.' });
   }
 
   if (!getMongoConfig()) {
@@ -892,7 +892,7 @@ export default async function handler(
     if (publicAction === 'public-open' || publicAction === 'fare-stats') {
       const pubRate = checkRateLimit(`rides:pub:${clientIp}`, 45, 60_000);
       if (!pubRate.allowed) {
-        res.setHeader('Retry-After', String(pubRate.retryAfterSec));
+        res.setHeader('Retry-After', String(pubRate.retryAfterSec ?? 60));
         return sendJson(res, 429, { error: 'Too many requests. Please slow down.' });
       }
     }
@@ -983,9 +983,9 @@ export default async function handler(
     60_000
   );
   if (!userRate.allowed) {
-    res.setHeader('Retry-After', String(userRate.retryAfterSec));
+    res.setHeader('Retry-After', String(userRate.retryAfterSec ?? 60));
     return sendJson(res, 429, {
-      error: `Too many requests. Please wait ${userRate.retryAfterSec}s and try again.`,
+      error: `Too many requests. Please wait ${userRate.retryAfterSec ?? 60}s and try again.`,
     });
   }
 
@@ -1129,8 +1129,8 @@ export default async function handler(
     }
 
     const parsedBody = await readSafeJsonBody<RidesRequestBody>(req, MAX_RIDES_BODY_BYTES);
-    if (!parsedBody.ok) {
-      return sendJson(res, parsedBody.status, { error: parsedBody.error });
+    if (!parsedBody.ok || !parsedBody.data) {
+      return sendJson(res, parsedBody.status ?? 400, { error: parsedBody.error || 'Invalid request.' });
     }
     const body = parsedBody.data;
     if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.action !== 'string') {
@@ -1158,17 +1158,19 @@ export default async function handler(
     if (body.action === 'create') {
       const createRate = checkRateLimit(`rides:create:${profile.id}`, 5, 60_000);
       if (!createRate.allowed) {
-        res.setHeader('Retry-After', String(createRate.retryAfterSec));
+        const retrySec = createRate.retryAfterSec ?? 60;
+        res.setHeader('Retry-After', String(retrySec));
         return sendJson(res, 429, {
-          error: `You're creating rides too fast. Wait ${createRate.retryAfterSec}s and try again.`,
+          error: `You're creating rides too fast. Wait ${retrySec}s and try again.`,
         });
       }
     } else if (body.action === 'join' || body.action === 'leave') {
       const memberRate = checkRateLimit(`rides:membership:${profile.id}`, 12, 60_000);
       if (!memberRate.allowed) {
-        res.setHeader('Retry-After', String(memberRate.retryAfterSec));
+        const retrySec = memberRate.retryAfterSec ?? 60;
+        res.setHeader('Retry-After', String(retrySec));
         return sendJson(res, 429, {
-          error: `Too many join/leave attempts. Wait ${memberRate.retryAfterSec}s and try again.`,
+          error: `Too many join/leave attempts. Wait ${retrySec}s and try again.`,
         });
       }
     }

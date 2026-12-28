@@ -104,14 +104,27 @@ interface DemoStore {
 type Listener = () => void;
 const demoListeners = new Set<Listener>();
 let activeLiveChannel: RealtimeChannel | null = null;
+let liveBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearLiveBroadcastTimer(): void {
+  if (liveBroadcastTimer !== null) {
+    clearTimeout(liveBroadcastTimer);
+    liveBroadcastTimer = null;
+  }
+}
 
 function notifyRidesChanged(): void {
   if (!activeLiveChannel) return;
-  void activeLiveChannel.send({
-    type: 'broadcast',
-    event: 'rides_changed',
-    payload: { ts: Date.now() },
-  });
+  clearLiveBroadcastTimer();
+  liveBroadcastTimer = setTimeout(() => {
+    liveBroadcastTimer = null;
+    if (!activeLiveChannel) return;
+    void activeLiveChannel.send({
+      type: 'broadcast',
+      event: 'rides_changed',
+      payload: { ts: Date.now() },
+    });
+  }, 300);
 }
 
 function notifyDemoListeners() {
@@ -2422,31 +2435,64 @@ export const dataService = {
       };
     }
 
-    // Supabase Realtime Broadcast channel for instant MongoDB ride / pulse / fare-quote updates
-    // Also refreshes automatically whenever the mobile WebSocket reconnects after app switching.
-    let hasSubscribedOnce = false;
-    const channel = supabase
-      .channel('fairshare-live', {
-        config: { broadcast: { self: false } },
-      })
-      .on('broadcast', { event: 'rides_changed' }, onUpdate)
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          if (hasSubscribedOnce) {
-            onUpdate();
-          } else {
+    // Supabase Realtime Broadcast channel for instant MongoDB ride / pulse / fare-quote updates.
+    // Pauses while the tab is hidden to avoid idle Realtime messages, and refreshes when visible or reconnected.
+    let channel: RealtimeChannel | null = null;
+    let isDisposed = false;
+
+    const connect = (refreshOnFirstSubscribe: boolean) => {
+      if (isDisposed || channel || !supabase) return;
+      let hasSubscribedOnce = false;
+      const nextChannel = supabase
+        .channel('fairshare-live', {
+          config: { broadcast: { self: false } },
+        })
+        .on('broadcast', { event: 'rides_changed' }, onUpdate)
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            if (hasSubscribedOnce || refreshOnFirstSubscribe) {
+              onUpdate();
+            }
             hasSubscribedOnce = true;
           }
-        }
-      });
+        });
 
-    activeLiveChannel = channel;
+      channel = nextChannel;
+      activeLiveChannel = nextChannel;
+    };
+
+    const disconnect = () => {
+      if (!channel) return;
+      const prev = channel;
+      channel = null;
+      if (activeLiveChannel === prev) {
+        activeLiveChannel = null;
+        clearLiveBroadcastTimer();
+      }
+      void supabase?.removeChannel(prev);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        disconnect();
+      } else {
+        connect(true);
+      }
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      connect(false);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
-      if (activeLiveChannel === channel) {
-        activeLiveChannel = null;
+      isDisposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
-      void supabase?.removeChannel(channel);
+      disconnect();
     };
   },
 

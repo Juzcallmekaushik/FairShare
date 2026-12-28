@@ -794,24 +794,27 @@ dialog.fs-drawer::backdrop {
 /* Native <details> FAQ accordion (Modern Web Guidance accordion pattern) */
 .fs-accordion details {
   border: 1px solid var(--border-subtle);
-  border-radius: 1.25rem;
-  background-color: var(--bg-surface);
+  border-radius: 1rem;
+  background-color: var(--bg-canvas);
   overflow: hidden;
-  transition: border-color 160ms ease;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease;
 }
 
 .fs-accordion details[open] {
   border-color: var(--border-strong);
+  background-color: var(--bg-surface);
+  box-shadow: 0 12px 30px -16px rgba(10, 26, 18, 0.16);
 }
 
 .fs-accordion summary {
   list-style: none;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  justify-content: space-between;
+  gap: 1rem;
   padding-inline: 1.25rem;
-  padding-block: 1.1rem;
-  font-size: 0.95rem;
+  padding-block: 1.05rem;
+  font-size: 0.94rem;
   font-weight: 700;
   color: var(--text-primary);
   cursor: pointer;
@@ -822,25 +825,26 @@ dialog.fs-drawer::backdrop {
   display: none;
 }
 
-.fs-accordion summary::before {
+.fs-accordion summary::after {
   content: "";
   inline-size: 1.1rem;
   block-size: 1.1rem;
   flex-shrink: 0;
-  background-color: var(--brand);
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+  background-color: var(--text-secondary);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E")
     no-repeat center / contain;
-  rotate: -90deg;
+  rotate: 0deg;
 }
 
-.fs-accordion details[open] > summary::before {
-  rotate: 0deg;
+.fs-accordion details[open] > summary::after {
+  background-color: var(--brand);
+  rotate: 45deg;
 }
 
 .fs-accordion summary:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: -2px;
-  border-radius: 1.2rem;
+  border-radius: 1rem;
 }
 
 .fs-accordion details::details-content {
@@ -854,8 +858,8 @@ dialog.fs-drawer::backdrop {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .fs-accordion summary::before {
-    transition: rotate 200ms ease;
+  .fs-accordion summary::after {
+    transition: rotate 200ms ease, background-color 180ms ease;
   }
 
   .fs-accordion details::details-content {
@@ -867,8 +871,8 @@ dialog.fs-drawer::backdrop {
 }
 
 .fs-accordion-body {
-  padding-inline: 1.1rem;
-  padding-block-end: 1.1rem;
+  padding-inline: 1.25rem;
+  padding-block-end: 1.15rem;
   font-size: 0.88rem;
   line-height: 1.65;
   color: var(--text-secondary);
@@ -876,9 +880,6 @@ dialog.fs-drawer::backdrop {
 
 @media (min-width: 640px) {
   .fs-accordion-body {
-    padding-inline: 1.25rem;
-    padding-inline-start: 3.1rem;
-    padding-block-end: 1.15rem;
     font-size: 0.9rem;
   }
 }
@@ -949,6 +950,75 @@ dialog.fs-drawer::backdrop {
 
   .fs-direction-toggle:active {
     transform: scale(0.97);
+  }
+
+  .fs-feel-btn {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    --fs-feel-tint: rgba(255, 255, 255, 0.26);
+    transform: translate3d(var(--fs-tx, 0px), var(--fs-ty, 0px), 0) scale(var(--fs-scale, 1));
+    transition:
+      transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 240ms ease,
+      border-color 220ms ease,
+      background-color 220ms ease;
+    will-change: transform;
+  }
+
+  .fs-feel-btn[data-feel='subtle'] {
+    --fs-feel-tint: color-mix(in srgb, var(--brand) 16%, transparent);
+  }
+
+  .fs-feel-btn[data-feel-active='true'] {
+    transition:
+      transform 85ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 240ms ease,
+      border-color 220ms ease,
+      background-color 220ms ease;
+  }
+
+  .fs-feel-btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: var(--fs-glow, 0);
+    background: radial-gradient(
+      140px circle at var(--fs-mx, 50%) var(--fs-my, 50%),
+      var(--fs-feel-tint),
+      transparent 70%
+    );
+    transition: opacity 220ms ease;
+  }
+
+  .fs-feel-btn > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  .fs-feel-btn:active {
+    --fs-scale: 0.97;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .fs-feel-btn {
+      transform: scale(var(--fs-scale, 1));
+    }
+    .fs-feel-btn::before {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fs-feel-btn {
+      transform: none;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .fs-feel-btn::before {
+      display: none;
+    }
   }
 
   .fs-direction-arrow {
