@@ -650,25 +650,24 @@ export function HomePage({ user, isMobile, onNavigate }: HomePageProps) {
 
           <div className="relative w-full max-w-6xl mx-auto px-5 sm:px-6 py-8 sm:py-12 lg:py-16 grid lg:grid-cols-12 gap-8 sm:gap-10 lg:gap-12 items-center">
             {/* Hero Copy */}
-            <div className="lg:col-span-6 min-w-0 flex flex-col items-start gap-4 sm:gap-5">
-              <p
-                className="text-xs sm:text-sm font-medium tracking-wide m-0"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Skip the 30-min shuttle queue.
-              </p>
-
-              <h1 className="text-[2.65rem] sm:text-[3.75rem] lg:text-[4.65rem] font-black tracking-[-0.035em] leading-[0.98] text-balance m-0">
-                Split a Grab{' '}
-                <span style={{ color: 'var(--brand)' }}>4 ways.</span>
+            <div className="lg:col-span-6 min-w-0 flex flex-col items-start gap-5 sm:gap-6">
+              <h1 className="text-[1.9rem] sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] text-balance m-0">
+                Skip the 30-min shuttle queue.{' '}
+                <span style={{ color: 'var(--brand)' }}>Split a Grab 4 ways.</span>
               </h1>
 
               <p
-                className="text-sm sm:text-[15px] font-normal leading-relaxed m-0 max-w-sm"
-                style={{ color: 'var(--text-muted)' }}
+                className="text-sm sm:text-[15px] font-normal leading-relaxed m-0 max-w-md"
+                style={{ color: 'var(--text-secondary)' }}
               >
-                Share a ride to or from APU with verified students for ~RM 3–4 each, and settle
-                the fare in seconds.
+                Share a Grab to or from APU with verified students for{' '}
+                <strong
+                  className="font-mono-num font-bold whitespace-nowrap"
+                  style={{ color: 'var(--brand)' }}
+                >
+                  ~RM 3–4
+                </strong>{' '}
+                each, and split the fare in seconds.
               </p>
 
               {/* Primary Hero Actions */}
